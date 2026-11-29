@@ -980,6 +980,33 @@ gk() {
     done
 }
 
+# packet_ends_file FILE LINE: whether the packet that LINE heads, in
+# gpg's listing of FILE, ends where FILE ends.  LINE gives the packet's
+# place in the file and its length.  A packet of 10000 bytes or more is
+# not looked at: a key file's are a few hundred at most.
+packet_ends_file() {
+    local at head len end size=0 REPLY
+    at=${2#"# off="}
+    at=${at%% *}
+    head=${2#*" hlen="}
+    head=${head%% *}
+    len=${2#*" plen="}
+    len=${len%% *}
+    for end in "$at" "$head" "$len"; do
+        case "$end" in
+            ''|*[!0123456789]*|?????*) return 1 ;;
+        esac
+    done
+    end=$((10#$at + 10#$head + 10#$len))
+    # Count the file's bytes, which read takes one at a time here (a
+    # null byte as the end of what it reads, any other as what it
+    # read), and no further than the first byte after the packet.
+    while ((size <= end)) && read -r -d '' -n 1; do
+        size=$((size + 1))
+    done 2> /dev/null < "$1"
+    test "$size" -eq "$end"
+}
+
 # Print how key file $1 is encrypted, which gpg shows without decrypting
 # it or asking for anything: "current" for the settings in gpgencrypt,
 # "old" for weaker ones, "legacy" for a file with no integrity check at
@@ -988,7 +1015,7 @@ gk() {
 # open a "foreign" one, which isn't made up as a key file is.  Prints
 # nothing for a file in which gpg lists no packets.
 key_kind() {
-    local packets line tag tags=' ' keyed='' legacy=1
+    local packets line tag tags=' ' keyed='' legacy=1 seen=''
     packets=$("$gpgcmd" --batch --list-only --list-packets "$1" 2> /dev/null < /dev/null)
     # gpg heads each packet with a line that gives its number, the
     # "tag": 3 is a passphrase packet, and encrypted data is 9 with no
@@ -996,10 +1023,22 @@ key_kind() {
     # the check of a packet 18.)  A line that starts with the packet's
     # kind follows; text from inside a packet never starts a line.
     while IFS= read -r line; do
+        seen+=$line$'\n'
         case "$line" in
             "# off="*" tag="*)
                 tag=${line#*" tag="}
-                tags+="${tag%%[!0123456789]*} "
+                tag=${tag%%[!0123456789]*}
+                tags+="$tag "
+                # Some versions of gpg (2.2.21 to 2.2.27 at least, and
+                # 2.3.0 to 2.3.2) don't pass over the data of a packet
+                # 20 in a file that they only list: they read on
+                # inside it, and list what they make of that as more
+                # packets.  After a packet that ends where the file
+                # ends there are none, whatever gpg lists, so the
+                # listing is read no further than such a packet 20.
+                if test "$tag" = 20 && packet_ends_file "$1" "$line"; then
+                    break
+                fi
                 ;;
             ":symkey enc packet:"*)
                 keyed=1
@@ -1010,7 +1049,7 @@ key_kind() {
                 esac
                 ;;
         esac
-    done < <(printf '%s\n' "$packets")
+    done < <(printf '%s\n' "$packets" 2> /dev/null)
     # A key file is one passphrase packet and then one packet of
     # encrypted data, which is all that gpg writes when it encrypts
     # with a passphrase.  gpg makes the key for the data from the
@@ -1049,7 +1088,7 @@ key_kind() {
         fi
         return
     fi
-    case "$packets" in
+    case "$seen" in
         *"cipher 9,"*"hash 10"*"count 65011712"*) echo current ;;
         *) echo old ;;
     esac
