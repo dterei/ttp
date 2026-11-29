@@ -123,11 +123,17 @@ re-encrypted, are left as they were and listed at the end, and running
 Service names are used as file names, so they can't contain `/` or
 control characters, or start with `-` or `.`. (`ttp` 1.2 could save a
 key under a name with a control character in it, from a QR code or a
-file with Windows line endings. Such a key still works: Tab completion
-types its name.) Wherever `ttp` shows a name on the terminal, a
+file with Windows line endings. Such a key still works, and Tab
+completion types its name, but it is easier renamed:
+`cd ~/.config/ttp && mv $'github\r.gpg' github.gpg`.)
+
+Wherever `ttp` shows a name or an account's label on the terminal, a
 character that would act on the terminal is shown as `?`, and so are
 the commonest of the characters that don't show at all; `ttp -l` prints
-names as they are when its output goes to a program or a file.
+names as they are when its output goes to a program or a file. In a
+locale that isn't UTF-8 (when `LANG` is unset, or `C`, say) `ttp` can't
+take the terminal for a UTF-8 one, and shows `?` for many characters
+beyond ASCII too. The names themselves are not changed.
 
 A key can be a base32 secret or an `otpauth://totp/` URI, such as the
 ones in QR codes. URIs may set `digits` (1 to 10), `period`, and
@@ -170,12 +176,15 @@ pipe it in rather than paste it:
 to its end, empty lines and all, and is what `ttp` imports, whatever QR
 codes are on screen; the questions are still asked on the terminal.
 
-`ttp` imports nothing from an export it can't read, or that doesn't end,
-as Google Authenticator's do, by saying how many parts it has. So an
-export that was cut short isn't taken for a smaller one, even when the
-cut falls just after an account. When an export is split over several
-QR codes, `ttp` says which part each one is: import them all before
-removing anything from your phone.
+`ttp` imports nothing from an export it can't read, so one that was cut
+short isn't taken for a smaller one. A cut that falls just after an
+account leaves an export that can be read, but without its end, where
+Google Authenticator says how many parts there are: pasted at the
+terminal, such an export is refused too. Piped in or read from the
+screen it is imported, as another program may have written it that
+way, and `ttp` says so: check that all its keys are there. When an
+export is split over several QR codes, `ttp` says which part each one
+is: import them all before removing anything from your phone.
 
 To import a single account, run `ttp -c` _service_ with the QR code on
 screen, and answer `y` when `ttp` asks about that account, or paste the

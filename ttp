@@ -599,9 +599,11 @@ migration_account() {
 # Print an otpauth://totp/ URI for each TOTP key in a Google
 # Authenticator export, otpauth-migration://offline?data=..., where data
 # is a base64 MigrationPayload protobuf.  Nothing is printed unless the
-# whole export can be read and it is all there, so one that was cut
-# short isn't taken for a smaller one.  If export_parts is set, also say
-# on stderr when the export is one of several parts.
+# whole export can be read, so one that was cut short isn't taken for a
+# smaller one.  If export_typed is set, the export came through the
+# terminal, which cuts a long line short, and must also be all there.
+# If export_parts is set, also say on stderr when the export is one of
+# several parts, or doesn't say.
 migration_uris() {
     local b64=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/
     local query param data='' i c p acc=0 bits=0 pos=0 end v key out=''
@@ -683,14 +685,21 @@ migration_uris() {
                 ;;
         esac
     done
-    # Google Authenticator always says how many parts there are.  An
-    # export that doesn't has lost its end, and if it was cut just after
-    # a key, what is left reads as a whole export with fewer keys.
+    # Google Authenticator ends an export by saying how many parts it
+    # has.  One with no such end may have lost it, and if it was cut
+    # just after a key, what is left reads as a whole export with fewer
+    # keys.  A terminal does cut a long line, so there the end is asked
+    # for; a QR code, a pipe or a file hands over all it has, and it may
+    # have come from another program, which needn't write one.
     if test -z "$parts"; then
-        echo "$prog: bad Google Authenticator export: its end is missing" >&2
-        return 1
-    fi
-    if test -n "${export_parts-}" && ((parts > 1)); then
+        if test -n "${export_typed-}"; then
+            echo "$prog: bad Google Authenticator export: its end is missing" >&2
+            return 1
+        fi
+        if test -n "${export_parts-}"; then
+            echo "$prog: an export doesn't say how many parts it has, as Google Authenticator's do: check that all its keys are here" >&2
+        fi
+    elif test -n "${export_parts-}" && ((parts > 1)); then
         echo "$prog: this is part $(( part + 1 )) of an export in $parts parts: import the other parts too" >&2
     fi
     printf '%s' "$out"
@@ -755,7 +764,7 @@ utf8_char() {
 # or a URI, which is not ttp's to trust, and for names, which may have
 # come from one.
 printable() {
-    local s=$1 out i len c2=$'\302' e280=$'\342\200' e281=$'\342\201'
+    local s=$1 out i j n len keep c2=$'\302' e280=$'\342\200' e281=$'\342\201'
     local alm=$'\330\234' bom=$'\357\273\277'
     local c1=$'\200\201\202\203\204\205\206\207\210\211\212\213\214\215\216\217'
     local marks=$'\213\214\215\216\217\250\251\252\253\254\255\256'
@@ -768,32 +777,39 @@ printable() {
     s=${s//"$e281"[$format]/?}
     s=${s//"$alm"/?}
     s=${s//"$bom"/?}
-    if test -z "$utf8_terminal"; then
-        # A terminal that doesn't take UTF-8 acts on the C1 bytes
-        # themselves, wherever they are, so there none may pass, though
-        # that also breaks the UTF-8 characters that have one in them.
-        s=${s//[$c1]/?}
-    else
-        # One that does shows a byte that isn't part of a character as
-        # a mark of its own, or as nothing at all.
-        case "$s" in
-            *[![:ascii:]]*)
-                out=
-                string_bytes "$s"
-                for ((i = 0; i < ${#bytes[@]}; i++)); do
-                    len=1
-                    ((bytes[i] < 128)) || utf8_char "$i"
+    # What is left to look at is not ASCII.  A terminal that takes UTF-8
+    # shows a byte that isn't part of a character as a mark of its own,
+    # or as nothing at all.  One that doesn't acts on the bytes 0x80 to
+    # 0x9f wherever they are, so there none may pass: a UTF-8 character
+    # with one in it goes whole, rather than leave half of it behind.
+    case "$s" in
+        *[![:ascii:]]*)
+            out=
+            string_bytes "$s"
+            for ((i = 0; i < ${#bytes[@]}; i += n)); do
+                n=1 keep=1
+                if ((bytes[i] >= 128)); then
+                    utf8_char "$i"
                     if ((len > 0)); then
-                        out+=${s:i:len}
-                        i=$((i + len - 1))
-                    else
-                        out+='?'
+                        n=$len
+                        if test -z "$utf8_terminal"; then
+                            for ((j = i; j < i + len; j++)); do
+                                ((bytes[j] < 128 || bytes[j] > 159)) || keep=0
+                            done
+                        fi
+                    elif test -n "$utf8_terminal" || ((bytes[i] <= 159)); then
+                        keep=0
                     fi
-                done
-                s=$out
-                ;;
-        esac
-    fi
+                fi
+                if ((keep)); then
+                    out+=${s:i:n}
+                else
+                    out+='?'
+                fi
+            done
+            s=$out
+            ;;
+    esac
     printf '%s\n' "$s"
 }
 
@@ -1333,18 +1349,21 @@ reencrypt_all() {
     fi
 }
 
-# Succeed if the standard input is a pipe or a file: something handed to
-# ttp to read, not typed at it.
+# Succeed if the standard input is a pipe, a file or a socket (which is
+# what some shells make their pipes of): something handed to ttp to
+# read, not typed at it.
 piped() {
-    test -p /dev/stdin || test -f /dev/stdin
+    test -p /dev/stdin || test -f /dev/stdin || test -S /dev/stdin
 }
 
-# Print the URIs among the lines on stdin, which were pasted or piped in
-# to "ttp -C": each without the blanks around it or the carriage return
-# of a Windows line, and the first without a byte-order mark.  Other
-# lines are ignored, and that is said.  If $1 is set the lines are being
-# typed, and an empty one ends them; otherwise every line is read, as a
-# file may have empty lines in it anywhere.
+# Add to $pasted, each on a line, the URIs among the lines on stdin,
+# which were pasted or piped in to "ttp -C": each without the blanks
+# around it or the carriage return of a Windows line, and the first
+# without a byte-order mark.  Other lines are ignored, and that is
+# said.  If $1 is set the lines are being typed, and an empty one ends
+# them; otherwise every line is read, as a file may have empty lines in
+# it anywhere.  (It isn't run in $( ), where a closed standard input
+# would be taken by the pipe of $( ) itself, and never end.)
 pasted_uris() {
     local line tab=$'\t' cr=$'\r' bom=$'\357\273\277'
     # The last line may come without a newline, as it does from a pipe.
@@ -1364,7 +1383,7 @@ pasted_uris() {
         fi
         case "${line#QR-Code:}" in
             otpauth://totp/*|otpauth-migration://*)
-                printf '%s\n' "$line"
+                pasted+="$line"$'\n'
                 ;;
             *)
                 echo "$prog: ignoring a line that isn't an otpauth://totp/ or otpauth-migration:// URI" >&2
@@ -1380,7 +1399,7 @@ pasted_uris() {
 # doesn't pass for a complete import.
 import_all() {
     local uri issuer account label name answer pass i
-    local scanned='' pasted typing='' imported='' failed=''
+    local scanned='' pasted='' typing='' imported='' failed=''
     local -a found uris names
     found=() uris=() names=()
     need_tty
@@ -1396,8 +1415,8 @@ import_all() {
             typing=1
             echo "Paste otpauth-migration:// or otpauth:// URIs, one per line, then an empty line:"
         fi
-        pasted=$(pasted_uris "$typing")
-        if ! scanned=$(printf '%s\n' "$pasted" | export_parts=1 qr_uris); then
+        pasted_uris "$typing"
+        if ! scanned=$(printf '%s' "$pasted" | export_parts=1 export_typed=$typing qr_uris); then
             if test -n "$typing"; then
                 echo "$prog: nothing was imported; if a long line was cut short when pasted, pipe it in instead (on macOS: pbpaste | $prog -C)" >&2
             else
@@ -1410,7 +1429,12 @@ import_all() {
         test -z "$uri" || found+=("$uri")
     done < <(printf '%s\n' "$scanned")
     if test ${#found[@]} -eq 0; then
-        echo "$prog: no keys found" >&2
+        if piped; then
+            # The screen wasn't looked at, which may be a surprise.
+            echo "$prog: no keys found in what was piped in${DISPLAY:+ (QR codes on screen are only read when nothing is)}" >&2
+        else
+            echo "$prog: no keys found" >&2
+        fi
         exit 1
     fi
     umask 077
@@ -1595,7 +1619,7 @@ copy_code() {
 }
 
 main() {
-    local mode target shown code key secret f old name pass macos='' ws=$' \t' cr=$'\r'
+    local mode target shown code key secret f old name pass typing='' macos='' ws=$' \t' cr=$'\r'
     local -a bytes
 
     # Never write a core dump, which could hold a key.
@@ -1702,12 +1726,17 @@ main() {
                     key=$(zbarimg x:root 2> /dev/null | qr_uris | gk)
                 fi
                 if test -z "$key"; then
+                    piped || typing=1
                     echo -n "Enter Base32-encoded authenticator key: "
                     IFS= read -r key
                     key=${key%"$cr"}
                     case "$key" in
                         otpauth-migration://*)
-                            key=$(printf '%s\n' "$key" | qr_uris) || exit 1
+                            if ! key=$(printf '%s\n' "$key" | export_typed=$typing qr_uris); then
+                                test -z "$typing" || printf '%s: if a long line was cut short when pasted, pipe it in instead (on macOS: pbpaste | %s -c %s)\n' \
+                                    "$prog" "$prog" "$shown" >&2
+                                exit 1
+                            fi
                             test -z "$key" || key=$(printf '%s\n' "$key" | gk)
                             ;;
                     esac

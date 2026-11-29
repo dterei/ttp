@@ -62,6 +62,13 @@ def main():
 
     pid, fd = pty.fork()
     if pid == 0:
+        # A command typed at a terminal starts with these signals as
+        # they come.  python has set some to be ignored, and whatever
+        # ran the tests may have too (a shell does for what it runs in
+        # the background); a command keeps what it is started with.
+        for name in ('SIGINT', 'SIGQUIT', 'SIGTERM', 'SIGHUP', 'SIGPIPE', 'SIGXFSZ'):
+            if hasattr(signal, name):
+                signal.signal(getattr(signal, name), signal.SIG_DFL)
         try:
             os.execvp(command[0], command)
         finally:

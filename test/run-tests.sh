@@ -434,7 +434,7 @@ expect_bad_export() {
 expect_bad_export "export with invalid base64" "otpauth-migration://offline?data=ab!d"
 expect_bad_export "truncated export" "${export_two_raw:0:60}"
 expect_bad_export "export with a bad wire type" "otpauth-migration://offline?data=Dw"
-expect_bad_export "export with nothing in it" "otpauth-migration://offline?data="
+check "export with nothing in it" "0:" "$(migration_uris "otpauth-migration://offline?data=" 2>&1; echo "$?:")"
 check "export with no keys in it" "0:" \
     "$(migration_uris "otpauth-migration://offline?data=EAEYASAA" 2>&1; echo "$?:")"
 check "qr_uris expands exports among other codes" \
@@ -453,19 +453,35 @@ check "qr_uris: after doing the other lines" "otpauth://totp/A?secret=$key" "$(c
 check "truncated export: no keys from the part that can be read" "" \
     "$(migration_uris "${export_two_raw:0:120}" 2> /dev/null)"
 # Cut just after a key, what is left can be read, as a smaller export.
-# But an export ends by saying how many parts it has, and these don't:
-# the first stops after alice, the second after bob, the third after the
-# version number that follows the keys.
+# But Google Authenticator ends an export by saying how many parts it
+# has, and these don't: the first stops after alice, the second after
+# bob, the third after the version number that follows the keys.  An
+# export that was typed or pasted at the terminal, which cuts a long
+# line short, is refused for that.
 for cut in "after its first key:${export_two_raw:0:111}" "after its last key:${export_two_raw:0:139}" \
         "before its part count:${export_two_raw:0:141}"; do
-    out=$(migration_uris "${cut#*:}" 2>&1)
-    check "export cut ${cut%%:*}: exit status" 1 "$?"
-    check "export cut ${cut%%:*}: only the message" \
+    out=$(export_typed=1 migration_uris "${cut#*:}" 2>&1)
+    check "typed export cut ${cut%%:*}: exit status" 1 "$?"
+    check "typed export cut ${cut%%:*}: only the message" \
         "$prog: bad Google Authenticator export: its end is missing" "$out"
 done
 # With the part count there, all the keys came before it.
-check "export cut after its part count: whole" "$uri_alice"$'\n'"$uri_bob" \
-    "$(migration_uris "${export_two_raw:0:144}" 2>&1)"
+check "typed export cut after its part count: whole" "$uri_alice"$'\n'"$uri_bob" \
+    "$(export_typed=1 migration_uris "${export_two_raw:0:144}" 2>&1)"
+check "typed export, empty: its end is missing too" 1 \
+    "$(export_typed=1 migration_uris "otpauth-migration://offline?data=" > /dev/null 2>&1; echo $?)"
+# One from a QR code, a pipe or a file is all there is of it, and
+# another program may have written it with no such end: it is taken,
+# and "ttp -C" says what it lacks.
+out=$(export_parts=1 migration_uris "${export_two_raw:0:111}" 2> "$tmp/stderr")
+check "export with no part count, not typed: its keys" "0 $uri_alice" "$? $out"
+check "export with no part count, not typed: -C says so" \
+    "$prog: an export doesn't say how many parts it has, as Google Authenticator's do: check that all its keys are here" \
+    "$(cat "$tmp/stderr")"
+check "export with no part count, not typed: not said unless asked" "$uri_alice" \
+    "$(migration_uris "${export_two_raw:0:111}" 2>&1)"
+check "export_typed set but empty is not typed" "$uri_alice" \
+    "$(export_typed='' migration_uris "${export_two_raw:0:111}" 2>&1)"
 
 check "uri_encode of a name that looks like an option of echo" "-n" "$(uri_encode 45 110)"
 check "export with an account named like an option of echo" \
@@ -562,6 +578,18 @@ check "printable: zero-width characters and direction marks" "a?b?c?d?e?f?g?" \
     "$(printable $'a\342\200\213b\342\200\215c\342\200\217d\342\201\240e\342\201\244f\357\273\277g\330\234')"
 check "printable: the characters for formatting after the word joiner" "a?b?c?d?e" \
     "$(printable $'a\342\201\240b\342\201\245c\342\201\252d\342\201\257e')"
+# Every character of the three ranges, U+200B to U+200F, U+2028 to
+# U+202E and U+2060 to U+206F, one by one.
+out=
+for last in 213 214 215 216 217 250 251 252 253 254 255 256; do
+    # shellcheck disable=SC2059
+    out+=$(printable "$(printf "\\342\\200\\$last")")
+done
+for last in 240 241 242 243 244 245 246 247 250 251 252 253 254 255 256 257; do
+    # shellcheck disable=SC2059
+    out+=$(printable "$(printf "\\342\\201\\$last")")
+done
+check "printable: each character of those ranges" "????????????????????????????" "$out"
 check "printable: the characters next to those are kept" \
     $'\302\240\342\200\247\342\200\257\342\201\237\342\201\260\342\200\212\342\200\220\330\233\357\273\276' \
     "$(printable $'\302\240\342\200\247\342\200\257\342\201\237\342\201\260\342\200\212\342\200\220\330\233\357\273\276')"
@@ -569,7 +597,12 @@ check "printable: the characters next to those are kept" \
 # they are: 0x9b there is what ESC [ is anywhere.  On one that does take
 # it, they are parts of characters, such as the second byte of a sharp s.
 check "printable: on a terminal that doesn't take UTF-8, no byte from 0x80 to 0x9f" \
-    $'a?31m Stra\303?e ?\240\377' "$(utf8_terminal='' printable $'a\23331m Stra\303\237e \205\240\377')"
+    $'a?31m Stra?e ?\240\377' "$(utf8_terminal='' printable $'a\23331m Stra\303\237e \205\240\377')"
+# There a UTF-8 character with such a byte in it goes whole, as one "?",
+# and one without is kept, as is a letter of an older encoding.
+check "printable: on a terminal that doesn't take UTF-8, a whole character for one ?" \
+    $'Zo\303\253 \320\257\320\275\320\264\320\265\320\272? ?? \351 \360??' \
+    "$(utf8_terminal='' printable $'Zo\303\253 \320\257\320\275\320\264\320\265\320\272\321\201 \351\212\200\350\241\214 \351 \360\237\230')"
 # On one that does, they are kept where they are parts of characters.
 # A byte that is not part of any character shows there as a mark of its
 # own, or as nothing: it becomes "?" too.
@@ -610,6 +643,7 @@ done
 check "UTF-8 terminal: not in the C locale" 0 "$(terminal_for LC_ALL=C)"
 if test -n "$utf8"; then
     check "UTF-8 terminal: in a UTF-8 locale" 1 "$(terminal_for LC_ALL=$utf8)"
+    check "UTF-8 terminal: an empty LC_ALL counts for nothing" 1 "$(terminal_for LC_ALL= LANG=$utf8)"
     check "UTF-8 terminal: in one named by LANG" 1 "$(terminal_for LANG=$utf8)"
     check "UTF-8 terminal: LC_CTYPE counts before LANG" 1 "$(terminal_for LANG=C LC_CTYPE=$utf8)"
     check "UTF-8 terminal: LC_ALL counts before both" 0 "$(terminal_for LC_ALL=C LC_CTYPE=$utf8 LANG=$utf8)"
@@ -684,22 +718,30 @@ names=()
 # piped, every line is read, as a file can have empty lines anywhere.
 paste_x="otpauth://totp/X?secret=$key"
 paste_y="otpauth-migration://offline?data=EAEYASAA"
+# pasted_from TYPING: print what pasted_uris takes from stdin.
+pasted_from() {
+    local pasted=''
+    pasted_uris "$1"
+    printf '%s' "$pasted"
+}
 check "pasted_uris: typed, an empty line ends them" "$paste_x" \
-    "$(printf '%s\n\n%s\n' "$paste_x" "$paste_y" | pasted_uris 1)"
+    "$(printf '%s\n\n%s\n' "$paste_x" "$paste_y" | pasted_from 1)"
 check "pasted_uris: typed, so does a line of blanks" "$paste_x" \
-    "$(printf '%s\n \t\n%s\n' "$paste_x" "$paste_y" | pasted_uris 1)"
+    "$(printf '%s\n \t\n%s\n' "$paste_x" "$paste_y" | pasted_from 1)"
 check "pasted_uris: piped, lines after an empty one are read too" "$paste_x"$'\n'"$paste_y" \
-    "$(printf '%s\n\n \t\n\r\n%s\n' "$paste_x" "$paste_y" | pasted_uris '')"
+    "$(printf '%s\n\n \t\n\r\n%s\n' "$paste_x" "$paste_y" | pasted_from '')"
 check "pasted_uris: blanks and carriage returns come off, and the last line needs no newline" \
     "$paste_x"$'\n'"QR-Code:$paste_y" \
-    "$(printf ' \t%s\r\nQR-Code:%s \r' "$paste_x" "$paste_y" | pasted_uris '')"
+    "$(printf ' \t%s\r\nQR-Code:%s \r' "$paste_x" "$paste_y" | pasted_from '')"
+check "pasted_uris: so do a carriage return before a line and a tab after it" "$paste_x"$'\n'"$paste_y" \
+    "$(printf '\r%s\t\n\t%s \n' "$paste_x" "$paste_y" | pasted_from '')"
 check "pasted_uris: a byte-order mark comes off the first line" "$paste_x" \
-    "$(printf '\357\273\277%s\n' "$paste_x" | pasted_uris '')"
+    "$(printf '\357\273\277%s\n' "$paste_x" | pasted_from '')"
 check "pasted_uris: but only there" "$paste_x" \
-    "$(printf '%s\n\357\273\277%s\n' "$paste_x" "$paste_y" | pasted_uris '' 2> /dev/null)"
+    "$(printf '%s\n\357\273\277%s\n' "$paste_x" "$paste_y" | pasted_from '' 2> /dev/null)"
 check "pasted_uris: says when it ignores a line" \
     "$prog: ignoring a line that isn't an otpauth://totp/ or otpauth-migration:// URI" \
-    "$(printf 'otpauth://hotp/X\n' | pasted_uris '' 2>&1)"
+    "$(printf 'otpauth://hotp/X\n' | pasted_from '' 2>&1)"
 
 # A passphrase is tried as typed, then as gpg's own prompt would have
 # read it, which is how keys were saved before ttp read it itself.
@@ -1075,6 +1117,8 @@ for mode in -x -xv -xr; do
     check_contains "$mode with a file that isn't a key: message" "ttp: couldn't decrypt junk's key" "$out"
     check "$mode with a file that isn't a key: the passphrase isn't blamed" no \
         "$(printf '%s\n' "$out" | grep -q 'that passphrase' && echo yes || echo no)"
+    check "$mode with a file that isn't a key: nor a missing integrity check" no \
+        "$(printf '%s\n' "$out" | grep -q 'integrity check' && echo yes || echo no)"
 done
 check "-xr with a file that isn't a key: file left alone" "not a key" "$(cat "$tmp/config/ttp/junk.gpg")"
 rm -f "$tmp/config/ttp/junk.gpg"
@@ -1663,6 +1707,13 @@ check_contains "-c declining every key in a pasted export: message" "Aborted." "
 check "-c declining every key in a pasted export: no file" no \
     "$(test -e "$tmp/config/ttp/none.gpg" && echo yes || echo no)"
 
+# An export with no end, from a pipe: all that is there is offered.
+scan nopart 'y\ntest-passphrase\n' <<< "${export_two_raw:0:111}"
+check "-c with an export that has no part count, piped in: exit status" 0 "$rc"
+run -xv nopart
+check "-c with an export that has no part count, piped in: stores the key" "$uri_alice" "$out"
+rm -f "$tmp/config/ttp/nopart.gpg"
+
 scan cut '' <<< "${export_two_raw:0:120}"
 check "-c with a pasted export that was cut short: exit status" 1 "$rc"
 check_contains "-c with a pasted export that was cut short: message" "bad Google Authenticator export" "$out"
@@ -1713,7 +1764,13 @@ check_contains "-xC with nothing pasted: asks for URIs" "Paste otpauth-migration
 check_contains "-xC with nothing pasted: message" "no keys found" "$out"
 cimport -xC <<< "not a URI"
 check "-xC with no URIs pasted: exit status" 1 "$rc"
-check_contains "-xC with no URIs pasted: message" "no keys found" "$out"
+check_contains "-xC with no URIs pasted: message" "$prog: no keys found in what was piped in" "$out"
+# With a display, say that the screen wasn't looked at.
+printf 'QR-Code:%s\n' "$qr_a" > "$tmp/screen"
+cimport -C <<< "not a URI"
+check_contains "-C with no URIs piped in and a code on screen: says the screen wasn't read" \
+    "$prog: no keys found in what was piped in (QR codes on screen are only read when nothing is)" "$out"
+: > "$tmp/screen"
 
 printf 'QR-Code:%s\n' "$export_two" > "$tmp/screen"
 cimport -C n n < /dev/null
@@ -1849,14 +1906,24 @@ cimport -C n < /dev/null
 check_contains "-C with one part of an export on screen: says so" "this is part 1 of an export in 3 parts" "$out"
 : > "$tmp/screen"
 
-# An export that was cut just after its first key reads as a smaller
-# one, but for its missing end.
+# An export that doesn't say how many parts it has: Google
+# Authenticator's always do, but another program's may not.  Piped in,
+# or read from the screen, it is all there, and is imported with a
+# word about it.  (Typed at the terminal it is refused, as cut short:
+# the tests on a terminal try that.)
 rm -f "$tmp/ckeys"/*.gpg
 cimport -xC "" pass-imp pass-imp <<< "${export_two_raw:0:111}"
-check "-xC with an export cut just after a key: exit status" 1 "$rc"
-check_contains "-xC with an export cut just after a key: message" \
-    "bad Google Authenticator export: its end is missing" "$out"
-check "-xC with an export cut just after a key: no files" "" "$(ckeys)"
+check "-xC with an export that has no part count, piped in: exit status" 0 "$rc"
+check_contains "-xC with an export that has no part count, piped in: says so" \
+    "an export doesn't say how many parts it has, as Google Authenticator's do: check that all its keys are here" "$out"
+check "-xC with an export that has no part count, piped in: imports what is there" "example.gpg" "$(ckeys)"
+rm -f "$tmp/ckeys"/*.gpg
+printf 'QR-Code:%s\n' "${export_two_raw:0:111}" > "$tmp/screen"
+cimport -C "" pass-imp pass-imp < /dev/null
+check_contains "-C with an export that has no part count, on screen: says so" \
+    "an export doesn't say how many parts it has" "$out"
+check "-C with an export that has no part count, on screen: imports what is there" "example.gpg" "$(ckeys)"
+: > "$tmp/screen"
 
 # With nothing on screen and nothing piped in, -C asks for URIs.
 cimport -C < /dev/null
@@ -1925,14 +1992,14 @@ out=$(utf8_terminal='' keydir=$tmp/ckeys ttydev=$tmp/answers gpgcmd=$tmp/countbi
     < <(printf '%s\n' "$latin_uri" "$latin_uri"))
 rm -f "$tmp/noenc"
 check_contains "-xC on a terminal that doesn't take UTF-8: the label and the name as shown" \
-    $'Import Stra\303?e?2J:x as stra\303?e-2j? (Y/n/other name)' "$out"
+    "Import Stra?e?2J:x as stra?e-2j? (Y/n/other name)" "$out"
 check_contains "-xC on a terminal that doesn't take UTF-8: a name that is taken" \
-    $'there\'s already a key called stra\303?e-2j' "$out"
+    "there's already a key called stra?e-2j" "$out"
 check_contains "-xC on a terminal that doesn't take UTF-8: a key that couldn't be saved" \
-    $'couldn\'t import: stra\303?e-2j' "$out"
+    "couldn't import: stra?e-2j" "$out"
 printf '%s\n' "" pass-imp pass-imp > "$tmp/answers"
 out=$(utf8_terminal='' keydir=$tmp/ckeys ttydev=$tmp/answers gpgcmd=$real_gpg main -xC 2>&1 <<< "$latin_uri")
-check_contains "-xC on a terminal that doesn't take UTF-8: the summary" $'Imported stra\303?e-2j.' "$out"
+check_contains "-xC on a terminal that doesn't take UTF-8: the summary" "Imported stra?e-2j." "$out"
 check "-xC on a terminal that doesn't take UTF-8: the name itself" $'stra\303\237e-2j.gpg' "$(ckeys)"
 
 # Two names in one import can't differ only in case: on a Mac they
@@ -2424,6 +2491,13 @@ if mkfifo "$tmp/fifo" 2> /dev/null; then
     done
     sleep 1
     kill -TERM "$pid" 2> /dev/null
+    # It should go at once.  If the tests were started with the signal
+    # ignored it never will, so don't wait for it for ever.
+    for ((i = 0; i < 50; i++)); do
+        kill -0 "$pid" 2> /dev/null || break
+        sleep 0.1 2> /dev/null || sleep 1
+    done
+    kill -KILL "$pid" 2> /dev/null
     wait "$pid" 2> /dev/null
     check "a prompt stopped by a signal: killed by it" 143 "$?"
     exec 9>&-
@@ -2469,12 +2543,59 @@ if command -v python3 > /dev/null; then
     check_contains "-xC typed at a terminal: the answer is read" "Nothing to import." "$out"
     check_contains "-xC typed at a terminal: exit status" "[exit 0]" "$out"
 
-    # An export that was cut short when pasted: ttp says to pipe it in.
-    on_terminal -t 'then an empty line:' "${export_two_raw:0:120}" -t "${export_two_raw:100:20}" '' \
+    # An export that was cut short when pasted, here just after its
+    # first key, where what is left reads as a smaller export: at a
+    # terminal that is refused, and ttp says to pipe it in.
+    on_terminal -t 'then an empty line:' "${export_two_raw:0:111}" -t "${export_two_raw:91:20}" '' \
         -- "$BASH" "$ttp" -xC
+    check_contains "-xC, a cut export typed at a terminal: refused" \
+        "bad Google Authenticator export: its end is missing" "$out"
     check_contains "-xC, a cut export typed at a terminal: says to pipe it in" \
         "nothing was imported; if a long line was cut short when pasted, pipe it in instead" "$out"
     check_contains "-xC, a cut export typed at a terminal: exit status" "[exit 1]" "$out"
+    on_terminal -t 'authenticator key: ' "${export_two_raw:0:111}" -- "$BASH" "$ttp" -xc cutkey
+    check_contains "-xc, a cut export typed at a terminal: refused" \
+        "bad Google Authenticator export: its end is missing" "$out"
+    check_contains "-xc, a cut export typed at a terminal: says to pipe it in" \
+        "pipe it in instead (on macOS: pbpaste | ttp -c cutkey)" "$out"
+    check "-xc, a cut export typed at a terminal: no file" no \
+        "$(test -e "$tmp/config/ttp/cutkey.gpg" && echo yes || echo no)"
+
+    # With no standard input at all, -C says there are no keys: it
+    # doesn't wait for some.
+    # shellcheck disable=SC2016
+    on_terminal -- "$BASH" -c '"$BASH" "$1" -xC <&-' sh "$ttp"
+    check_contains "-xC with its standard input closed: says there are no keys" "ttp: no keys found" "$out"
+    check_contains "-xC with its standard input closed: exit status" "[exit 1]" "$out"
+
+    # A socket for standard input, which is what some shells make a
+    # pipe of, is input handed over, like a pipe: read to its end.
+    # shellcheck disable=SC2016
+    on_terminal -t '(Y/n/other name) ' n -t '(Y/n/other name) ' n -- python3 -c '
+import os, socket, sys
+ours, theirs = socket.socketpair()
+if os.fork() == 0:
+    theirs.close()
+    ours.sendall(sys.argv[1].encode())
+    os._exit(0)
+ours.close()
+os.dup2(theirs.fileno(), 0)
+os.execvp(sys.argv[2], sys.argv[2:])' "$github_me"$'\n\n'"$bank_me"$'\n' "$BASH" "$ttp" -xC
+    check_contains "-xC with a socket for its standard input: reads past an empty line" \
+        "Import Bank:me as bank? (Y/n/other name) " "$out"
+    check "-xC with a socket for its standard input: no URIs are asked for" no \
+        "$(printf '%s\n' "$out" | grep -q 'Paste ' && echo yes || echo no)"
+
+    # -c asks which code to use on the terminal too.
+    mkdir -p "$tmp/termbin"
+    printf '#!/bin/sh\necho "QR-Code:%s"\n' "$qr_a" > "$tmp/termbin/zbarimg"
+    chmod +x "$tmp/termbin/zbarimg"
+    # shellcheck disable=SC2016
+    on_terminal -t 'Use A:alice? (y) ' n -t 'authenticator key: ' '' \
+        -- env PATH="$tmp/termbin:$PATH" DISPLAY=:0 "$BASH" -c '"$BASH" "$1" -c termkey 2> /dev/null' sh "$ttp"
+    check_contains "-c with a code on screen, stderr elsewhere: the question is asked on the terminal" \
+        "Use A:alice? (y) " "$out"
+    check_contains "-c with a code on screen, stderr elsewhere: the answer is read" "Aborted." "$out"
 
     # With the URIs piped in, the questions still go to the terminal,
     # also when stderr doesn't.
@@ -2494,6 +2615,11 @@ if command -v python3 > /dev/null; then
     case "$out" in
         *$'\033'*) fail "-l to a terminal: an escape reached it" ;;
     esac
+    # It is where the names go that counts, not where the messages do:
+    # into a pipe they go as they are, with the terminal all around.
+    # shellcheck disable=SC2016
+    on_terminal -- env XDG_CONFIG_HOME="$tmp/lsdir" "$BASH" -c '"$BASH" "$1" -l | tr "\033" "E"' sh "$ttp"
+    check_contains "-l into a pipe, on a terminal: the name as it is" "evilE[2J" "$out"
 else
     echo "  (python3 not found; skipping the tests on a terminal)"
 fi
