@@ -603,6 +603,10 @@ check "printable: on a terminal that doesn't take UTF-8, no byte from 0x80 to 0x
 check "printable: on a terminal that doesn't take UTF-8, a whole character for one ?" \
     $'Zo\303\253 \320\257\320\275\320\264\320\265\320\272? ?? \351 \360??' \
     "$(utf8_terminal='' printable $'Zo\303\253 \320\257\320\275\320\264\320\265\320\272\321\201 \351\212\200\350\241\214 \351 \360\237\230')"
+# 0x80 is the first of those bytes; a capital A with a grave accent ends
+# in it.
+check "printable: on a terminal that doesn't take UTF-8, a character with 0x80 in it" "a?b" \
+    "$(utf8_terminal='' printable $'a\303\200b')"
 # On one that does, they are kept where they are parts of characters.
 # A byte that is not part of any character shows there as a mark of its
 # own, or as nothing: it becomes "?" too.
@@ -610,6 +614,18 @@ check "printable: on one that does, they are kept as parts of characters, and on
     $'a?31m Stra\303\237e' "$(printable $'a\23331m Stra\303\237e')"
 check "printable: bytes that aren't UTF-8, one ? for each" $'x?y?z???\360\237\230\200??' \
     "$(printable $'x\377y\303z\355\240\200\360\237\230\200\342\202')"
+# What is refused after a character's first byte is a longer spelling of
+# a shorter character, or half of a UTF-16 pair, and nothing else.  The
+# characters on either side of those are kept: the first character of
+# three bytes and of four (U+0800 and U+10000, with U+00A1 for two), the
+# last one before the halves and the first after them (U+D7FF and
+# U+E000).  So are words of Hindi and Thai, whose letters start with
+# 0xe0 as the longer spellings in three bytes do, and of Korean, many of
+# whose letters start with 0xed as the halves do.
+edges=$'\302\241 \340\240\200 \360\220\200\200 \355\237\277 \356\200\200 \340\244\271\340\244\277\340\244\202\340\244\246\340\245\200 \340\271\204\340\270\227\340\270\242 \355\225\234\352\265\255'
+check "printable: the characters next to what isn't UTF-8 are kept" "$edges" "$(printable "$edges")"
+check "printable: the last of the longer spellings in three bytes, one ? for each byte" "???" \
+    "$(printable $'\340\237\277')"
 
 # What the terminal takes is told from the locale: not from its name,
 # which may be of a locale the system hasn't got, or leave UTF-8 unsaid,
@@ -623,14 +639,21 @@ terminal_for() {
         env "$@" "$BASH" -c 'source "$1"; echo "${utf8_terminal:-0}"' ttp "$ttp"
     ) 2> /dev/null
 }
-# in_utf8 VAR=VALUE...: print 1 if bash, started with only those locale
-# variables, takes the two bytes of a UTF-8 character for one character.
-in_utf8() {
+# one_char BYTES VAR=VALUE...: print 1 if bash, started with only those
+# locale variables, takes BYTES for one character, or else 0.
+one_char() {
+    local text=$1
+    shift
     (
         unset LC_ALL LC_CTYPE LANG
         # shellcheck disable=SC2016
-        env "$@" "$BASH" -c 's=$1; test ${#s} -eq 1 && echo 1 || echo 0' sh $'\303\244'
+        env "$@" "$BASH" -c 's=$1; test ${#s} -eq 1 && echo 1 || echo 0' sh "$text"
     ) 2> /dev/null
+}
+# in_utf8 VAR=VALUE...: print 1 if bash, started with only those locale
+# variables, takes the two bytes of a UTF-8 character for one character.
+in_utf8() {
+    one_char $'\303\244' "$@"
 }
 # A UTF-8 locale that this system has.
 utf8=
@@ -657,6 +680,29 @@ fi
 for setting in LANG=xx_XX.UTF-8 LC_ALL=xx_XX.utf8 LANG=en_IN LC_ALL=vi_VN TERM=dumb; do
     check "UTF-8 terminal: as the system takes $setting" "$(in_utf8 "$setting")" "$(terminal_for "$setting")"
 done
+# Nor is a locale UTF-8 for having characters of several bytes.  The two
+# bytes that in_utf8 counts are one character in EUC-JP too, which is
+# why ttp counts the three bytes of a euro sign.  macOS has an EUC-JP
+# locale, and the GNU C library's localedef can make one where its
+# sources are installed.  The two bytes counted here are one character
+# in EUC-JP and none in UTF-8, so that a system which takes any locale's
+# name for UTF-8 is not taken to have one.
+euc=()
+if test "$(one_char $'\244\242' LC_ALL=ja_JP.eucJP)" = 1; then
+    euc=(LC_ALL=ja_JP.eucJP)
+elif command -v localedef > /dev/null 2>&1; then
+    mkdir -p "$tmp/locale"
+    localedef -c -i ja_JP -f EUC-JP "$tmp/locale/ja_JP.eucJP" > /dev/null 2>&1
+    if test "$(one_char $'\244\242' LOCPATH="$tmp/locale" LC_ALL=ja_JP.eucJP)" = 1; then
+        euc=(LOCPATH="$tmp/locale" LC_ALL=ja_JP.eucJP)
+    fi
+fi
+if test ${#euc[@]} -gt 0; then
+    check "UTF-8 terminal: not in a locale of another encoding with long characters" 0 \
+        "$(terminal_for "${euc[@]}")"
+else
+    echo "  (no EUC-JP locale found; skipping the test that needs one)"
+fi
 check "name_from: control characters become dashes" "evil-2j-corp" "$(name_from $'Evil\033[2J\r\nCorp\a')"
 check "name_from: so do C1 controls and direction overrides" "a-b" "$(name_from $'a\302\233\342\200\256b')"
 check "name_from: and characters that don't show" "git-hub" "$(name_from $'Git\342\200\213Hub\357\273\277')"
@@ -689,6 +735,7 @@ check "name_from: bytes that aren't UTF-8 become dashes" \
     $'a-b-c-d-e-f\360\237\230\200g-h-i-j-k\364\217\277\277l\337\277m\357\277\277n-\303\251o' \
     "$(name_from $'a\233b\342\202c\340\200\200d\355\240\200e\364\220\200\200f\360\237\230\200g\360\217\277\277h\300\200i\365\200\200\200j\301\277k\364\217\277\277l\337\277m\357\277\277n\303\303\251o\303')"
 check "name_from: the last character of a label is kept" $'caf\303\251' "$(name_from $'Caf\303\251')"
+check "name_from: so are the characters next to what isn't UTF-8" "${edges// /-}" "$(name_from "$edges")"
 for name in $'a\033b' $'a\nb' $'a\tb' $'\177'; do
     check "valid_name: no control characters ($(printable "$name"))" no "$(valid_name "$name" && echo yes || echo no)"
 done
@@ -965,6 +1012,25 @@ legacy_key "$tmp/config/ttp/legacy.gpg"
 check_kind "legacy key: kind" legacy "$tmp/config/ttp/legacy.gpg"
 check_kind "current key: kind" current "$tmp/config/ttp/demo.gpg"
 check_kind "not a key file: no kind" "" "$ttp"
+# GnuPG 2.5 doesn't name the integrity check when it lists a packet that
+# has one, as earlier ones do ("mdc_method: 2").  This stand-in lists a
+# file as 2.5 does, so that the tests try that with any gpg.
+mkdir -p "$tmp/gpg25bin"
+cat > "$tmp/gpg25bin/gpg" <<EOF
+#!/bin/sh
+case " \$* " in
+    *" --list-packets "*)
+        "$real_gpg" "\$@" | grep -v 'mdc_method:'
+        exit 0
+        ;;
+esac
+exec "$real_gpg" "\$@"
+EOF
+chmod +x "$tmp/gpg25bin/gpg"
+check "current key, listed as gpg 2.5 lists it: kind" current \
+    "$(gpgcmd=$tmp/gpg25bin/gpg key_kind "$tmp/config/ttp/demo.gpg")"
+check "legacy key, listed as gpg 2.5 lists it: kind" legacy \
+    "$(gpgcmd=$tmp/gpg25bin/gpg key_kind "$tmp/config/ttp/legacy.gpg")"
 "$BASH" "$ttp" -l > /dev/null 2> "$tmp/stderr"
 check_contains "legacy key: -l says it uses older encryption" "older encryption" "$(cat "$tmp/stderr")"
 before=$(echo "$key" | totp)
@@ -1099,6 +1165,13 @@ check_kind "changed file with an old cipher and an integrity check: not a legacy
 run -x cast5
 check "changed file with an old cipher and an integrity check: exit status" 1 "$rc"
 check_contains "changed file with an old cipher and an integrity check: gpg's reason" \
+    "encrypted message has been manipulated" "$out"
+check "changed file with an old cipher and an integrity check, listed as gpg 2.5 lists it: not a legacy key" old \
+    "$(gpgcmd=$tmp/gpg25bin/gpg key_kind "$tmp/config/ttp/cast5.gpg")"
+printf 'test-passphrase\n' > "$tmp/answers"
+out=$(keydir=$tmp/config/ttp ttydev=$tmp/answers gpgcmd=$tmp/gpg25bin/gpg main -x cast5 2>&1)
+check "changed file with an old cipher and an integrity check, listed as gpg 2.5 lists it: exit status" 1 $?
+check_contains "changed file with an old cipher and an integrity check, listed as gpg 2.5 lists it: gpg's reason" \
     "encrypted message has been manipulated" "$out"
 # Nor does it become a legacy key by having a packet with no integrity
 # check added after the one that has it.
@@ -1734,6 +1807,9 @@ rm -f "$tmp/config/ttp/nopart.gpg"
 scan cut '' <<< "${export_two_raw:0:120}"
 check "-c with a pasted export that was cut short: exit status" 1 "$rc"
 check_contains "-c with a pasted export that was cut short: message" "bad Google Authenticator export" "$out"
+# It was piped in, so there is no advice to pipe it in.
+check "-c with a pasted export that was cut short: doesn't say to pipe it in" no \
+    "$(printf '%s\n' "$out" | grep -q 'pipe it in' && echo yes || echo no)"
 check "-c with a pasted export that was cut short: no file" no \
     "$(test -e "$tmp/config/ttp/cut.gpg" && echo yes || echo no)"
 
@@ -1779,9 +1855,13 @@ cimport -xC < /dev/null
 check "-xC with nothing pasted: exit status" 1 "$rc"
 check_contains "-xC with nothing pasted: asks for URIs" "Paste otpauth-migration:// or otpauth:// URIs" "$out"
 check_contains "-xC with nothing pasted: message" "no keys found" "$out"
+check "-xC with nothing pasted: doesn't say that anything was piped in" no \
+    "$(printf '%s\n' "$out" | grep -q 'piped in' && echo yes || echo no)"
 cimport -xC <<< "not a URI"
 check "-xC with no URIs pasted: exit status" 1 "$rc"
 check_contains "-xC with no URIs pasted: message" "$prog: no keys found in what was piped in" "$out"
+check "-xC with no URIs pasted: nothing about the screen, which -x leaves alone" no \
+    "$(printf '%s\n' "$out" | grep -q 'on screen' && echo yes || echo no)"
 # With a display, say that the screen wasn't looked at.
 printf 'QR-Code:%s\n' "$qr_a" > "$tmp/screen"
 cimport -C <<< "not a URI"

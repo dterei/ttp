@@ -131,9 +131,11 @@ Wherever `ttp` shows a name or an account's label on the terminal, a
 character that would act on the terminal is shown as `?`, and so are
 the commonest of the characters that don't show at all; `ttp -l` prints
 names as they are when its output goes to a program or a file. In a
-locale that isn't UTF-8 (when `LANG` is unset, or `C`, say) `ttp` can't
-take the terminal for a UTF-8 one, and shows `?` for many characters
-beyond ASCII too. The names themselves are not changed.
+locale that isn't UTF-8 `ttp` can't take the terminal for a UTF-8 one,
+and shows `?` for many characters beyond ASCII too. That is so when
+`LANG` is unset or `C`, and also when it names a locale the system
+hasn't got, as can happen over `ssh` or in a container: `locale -a`
+lists the ones it has. The names themselves are not changed.
 
 A key can be a base32 secret or an `otpauth://totp/` URI, such as the
 ones in QR codes. URIs may set `digits` (1 to 10), `period`, and
