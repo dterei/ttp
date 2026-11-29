@@ -607,6 +607,14 @@ check "name_from: nor inside a longer one" "${long:0:62}" "$(name_from "${long:0
 check "name_from: a character that just fits is kept" "${long:0:62}"$'\303\251' \
     "$(name_from "${long:0:62}"$'\303\251'"$long")"
 check "name_from: no dash is left at the cut" "${long:0:63}" "$(name_from "${long:0:63} $long")"
+# A name is UTF-8 and nothing else: on macOS a file can't be called
+# anything else.  A byte that is not part of a character becomes a dash:
+# here a lone byte, the start of a character with no end, a longer
+# spelling of a shorter character, half of a UTF-16 pair, and a number
+# past the last character.  A four-byte character is kept.
+check "name_from: bytes that aren't UTF-8 become dashes" $'a-b-c-d-e-f\360\237\230\200g' \
+    "$(name_from $'a\233b\342\202c\340\200\200d\355\240\200e\364\220\200\200f\360\237\230\200g\303')"
+check "name_from: the last character of a label is kept" $'caf\303\251' "$(name_from $'Caf\303\251')"
 for name in $'a\033b' $'a\nb' $'a\tb' $'\177'; do
     check "valid_name: no control characters ($(printable "$name"))" no "$(valid_name "$name" && echo yes || echo no)"
 done
@@ -672,8 +680,8 @@ check "pass_forms: never an empty form" $'\033' "$(forms_of $'\033')"
 # Command-line tests: run ttp as a program, with a file standing in for
 # the terminal it reads passphrases from.
 
-echo "Testing the ttp command"
 real_gpg=$(command -v gpg) || { echo "gpg is required"; exit 1; }
+echo "Testing the ttp command, with $("$real_gpg" --version | sed -n 1p)"
 mkdir -p "$tmp/bin" "$tmp/failbin" "$tmp/gnupg" "$tmp/config"
 chmod 700 "$tmp/gnupg"
 # Weak defaults, so the tests show that ttp asks for strong encryption
@@ -746,6 +754,18 @@ runt() {
     shift
     out=$(keydir=$tmp/config/ttp ttydev=$tmp/answers main "$@" 2>&1)
     rc=$?
+}
+
+# check_kind NAME KIND FILE: check what key_kind makes of FILE.  It
+# reads gpg's listing of the file's packets, so when it is wrong, show
+# that: a new gpg may word it differently.
+check_kind() {
+    local kind
+    kind=$(key_kind "$3")
+    check "$1" "$2" "$kind"
+    if test "$kind" != "$2"; then
+        "$real_gpg" --batch --list-only --list-packets "$3" 2>&1 < /dev/null | sed 's/^/      | /'
+    fi
 }
 
 # The first key's passphrase is asked for twice.
@@ -860,9 +880,9 @@ legacy_key() {
     printf '\303\015\004\003\003\002\241\242\243\244\245\246\247\250\140\311\047\164\010\032\303\254\251\143\134\063\222\125\355\150\154\116\054\044\327\063\354\115\142\022\071\164\130\115\056\045\222\362\355\126\342\164\001\360\237\025' > "$1"
 }
 legacy_key "$tmp/config/ttp/legacy.gpg"
-check "legacy key: kind" legacy "$(key_kind "$tmp/config/ttp/legacy.gpg")"
-check "current key: kind" current "$(key_kind "$tmp/config/ttp/demo.gpg")"
-check "not a key file: no kind" "" "$(key_kind "$ttp")"
+check_kind "legacy key: kind" legacy "$tmp/config/ttp/legacy.gpg"
+check_kind "current key: kind" current "$tmp/config/ttp/demo.gpg"
+check_kind "not a key file: no kind" "" "$ttp"
 "$BASH" "$ttp" -l > /dev/null 2> "$tmp/stderr"
 check_contains "legacy key: -l says it uses older encryption" "older encryption" "$(cat "$tmp/stderr")"
 before=$(echo "$key" | totp)
@@ -891,7 +911,7 @@ check "legacy key: -xr with the wrong passphrase: key unchanged" same \
 runt 'test-passphrase\n' -xr legacy
 check "legacy key: -xr: exit status" 0 "$rc"
 check_contains "legacy key: -xr: message" "Re-encrypted legacy's key." "$out"
-check "legacy key: -xr: now current" current "$(key_kind "$tmp/config/ttp/legacy.gpg")"
+check_kind "legacy key: -xr: now current" current "$tmp/config/ttp/legacy.gpg"
 run -x legacy
 check "legacy key: -xr: same key" yes \
     "$(test "$out" = "$(echo "$key" | totp)" -o "$out" = "$after" && echo yes || echo "no ($out)")"
@@ -920,7 +940,7 @@ check "changed key file: gpg still prints a key, a changed one" "${key:0:25}X${k
     "$("$real_gpg" --batch --pinentry-mode loopback --passphrase test-passphrase -q \
         -d "$tmp/config/ttp/changed.gpg" 2> /dev/null)"
 # The test's gpg defaults are weak, so it is "old", but not "legacy".
-check "changed key file: has an integrity check" old "$(key_kind "$tmp/config/ttp/changed.gpg")"
+check_kind "changed key file: has an integrity check" old "$tmp/config/ttp/changed.gpg"
 for mode in -x -xv; do
     run $mode changed
     check "changed key file: $mode: exit status" 1 "$rc"
@@ -946,7 +966,7 @@ rm -f "$tmp/config/ttp/changed.gpg"
 # shellcheck disable=SC2059
 printf '\303\015\004\007\003\002\241\242\243\244\245\246\247\250\140\311\057\065\370\324\134\045\003\043\352\223\251\151\305\101\024\050\053\101\017\111\255\222\040\116\014\160\011\304\251\024\300\235\015\010\202\156\377\203\350\142\327\336\366\152\241\243\002\156' \
     > "$tmp/config/ttp/nocheck.gpg"
-check "AES file with no integrity check: not a legacy key" unchecked "$(key_kind "$tmp/config/ttp/nocheck.gpg")"
+check_kind "AES file with no integrity check: not a legacy key" unchecked "$tmp/config/ttp/nocheck.gpg"
 run -x nocheck
 check "AES file with no integrity check: exit status" 1 "$rc"
 check_contains "AES file with no integrity check: message" "ttp: couldn't decrypt nocheck's key" "$out"
@@ -975,8 +995,8 @@ rm -f "$tmp/config/ttp/nocheck.gpg"
 # shellcheck disable=SC2059
 printf '\214\015\004\003\003\002\242\217\175\210\334\256\174\372\140\322\112\001\375\313\057\030\246\024\120\335\170\310\120\176\063\264\330\353\304\255\336\353\137\322\103\014\354\012\264\307\071\076\263\031\233\213\045\351\044\147\127\376\373\017\106\245\155\274\375\232\373\007\032\004\103\176\167\145\030\210\210\344\115\040\263\161\150\015\163\250\302\330\103\326\324' \
     > "$tmp/config/ttp/cast5.gpg"
-check "changed file with an old cipher and an integrity check: not a legacy key" old \
-    "$(key_kind "$tmp/config/ttp/cast5.gpg")"
+check_kind "changed file with an old cipher and an integrity check: not a legacy key" old \
+    "$tmp/config/ttp/cast5.gpg"
 run -x cast5
 check "changed file with an old cipher and an integrity check: exit status" 1 "$rc"
 check_contains "changed file with an old cipher and an integrity check: gpg's reason" \
@@ -1322,7 +1342,7 @@ printf '%s\n' test-passphrase pass-new pass-new > "$tmp/answers"
 out=$(keydir=$tmp/lkeys ttydev=$tmp/answers gpgcmd=$real_gpg main -xR 2>&1)
 check "-xR with a legacy key: exit status" 0 "$?"
 check_contains "-xR with a legacy key: summary" "Re-encrypted 1 of 1 keys." "$out"
-check "-xR with a legacy key: now current" current "$(key_kind "$tmp/lkeys/old.gpg")"
+check_kind "-xR with a legacy key: now current" current "$tmp/lkeys/old.gpg"
 check "-xR with a legacy key: the new passphrase opens it" "$key" \
     "$(printf 'pass-new\n' | "$real_gpg" --batch --pinentry-mode loopback -q --passphrase-fd 0 \
         -d "$tmp/lkeys/old.gpg" 2> /dev/null)"
@@ -1803,27 +1823,28 @@ cimport -xC "" pass-imp pass-imp <<< "otpauth://totp/$long$long$long?secret=$key
 check "-xC, a label too long for a file's name: exit status" 0 "$rc"
 check "-xC, a label too long for a file's name: a short name" "${long:0:64}.gpg" "$(ckeys)"
 # On a terminal that doesn't take UTF-8, the bytes that are control
-# characters there are not shown, in a label or in the name suggested;
-# the name itself keeps its UTF-8.
+# characters there are not shown, in a label or in the name suggested.
+# The name itself keeps its UTF-8, and has a dash for the byte in the
+# label that was not part of any character.
 rm -f "$tmp/ckeys"/*.gpg
 latin_uri="otpauth://totp/Stra%C3%9Fe%9B2J:x?secret=$key"
 # Two keys with that label: the first under the name suggested, which
 # is then typed for the second, and refused.  gpg fails to encrypt.
-printf '%s\n' "" $'stra\303\237e\2332j' n pass-imp pass-imp > "$tmp/answers"
+printf '%s\n' "" $'stra\303\237e-2j' n pass-imp pass-imp > "$tmp/answers"
 touch "$tmp/noenc"
 out=$(utf8_terminal='' keydir=$tmp/ckeys ttydev=$tmp/answers gpgcmd=$tmp/countbin/gpg main -xC 2>&1 \
     < <(printf '%s\n' "$latin_uri" "$latin_uri"))
 rm -f "$tmp/noenc"
 check_contains "-xC on a terminal that doesn't take UTF-8: the label and the name as shown" \
-    $'Import Stra\303?e?2J:x as stra\303?e?2j? (Y/n/other name)' "$out"
+    $'Import Stra\303?e?2J:x as stra\303?e-2j? (Y/n/other name)' "$out"
 check_contains "-xC on a terminal that doesn't take UTF-8: a name that is taken" \
-    $'there\'s already a key called stra\303?e?2j' "$out"
+    $'there\'s already a key called stra\303?e-2j' "$out"
 check_contains "-xC on a terminal that doesn't take UTF-8: a key that couldn't be saved" \
-    $'couldn\'t import: stra\303?e?2j' "$out"
+    $'couldn\'t import: stra\303?e-2j' "$out"
 printf '%s\n' "" pass-imp pass-imp > "$tmp/answers"
 out=$(utf8_terminal='' keydir=$tmp/ckeys ttydev=$tmp/answers gpgcmd=$real_gpg main -xC 2>&1 <<< "$latin_uri")
-check_contains "-xC on a terminal that doesn't take UTF-8: the summary" $'Imported stra\303?e?2j.' "$out"
-check "-xC on a terminal that doesn't take UTF-8: the name itself" $'stra\303\237e\2332j.gpg' "$(ckeys)"
+check_contains "-xC on a terminal that doesn't take UTF-8: the summary" $'Imported stra\303?e-2j.' "$out"
+check "-xC on a terminal that doesn't take UTF-8: the name itself" $'stra\303\237e-2j.gpg' "$(ckeys)"
 
 # Two names in one import can't differ only in case: on a Mac they
 # would, as a rule, be one file.
@@ -2171,7 +2192,7 @@ if test -n "$utf8"; then
         out=$(env PATH="$tmp/utf8bin:$PATH" LC_ALL="$utf8" XDG_CONFIG_HOME="$tmp/utf8home" DISPLAY=:0 \
             "$BASH" -c "$ttp_main" ttp "$ttp" "$tmp/answers" -C 2>&1 < /dev/null)
         check_contains "label that isn't valid UTF-8, in a UTF-8 locale (try $try)" \
-            $'Import \305\\c/ as \305-c? (Y/n/other name)' "$out"
+            $'Import \305\\c/ as c? (Y/n/other name)' "$out"
     done
     : > "$tmp/screen"
 else

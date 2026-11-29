@@ -779,37 +779,80 @@ uri_names() {
     done
 }
 
+# Set len to the length of the UTF-8 character that starts at byte $1 of
+# the array bytes, or to 0 if what starts there isn't one: not a first
+# byte, too few of the bytes 0x80 to 0xBF after it, or one of the forms
+# that UTF-8 rules out (a longer spelling of a shorter character, half
+# of a UTF-16 pair, or a number past the last character).
+utf8_char() {
+    local i=$1 b=${bytes[$1]} j
+    len=0
+    if ((b >= 194 && b <= 223)); then
+        len=2
+    elif ((b >= 224 && b <= 239)); then
+        len=3
+    elif ((b >= 240 && b <= 244)); then
+        len=4
+    else
+        return
+    fi
+    for ((j = 1; j < len; j++)); do
+        if ((i + j >= ${#bytes[@]} || bytes[i+j] < 128 || bytes[i+j] > 191)); then
+            len=0
+            return
+        fi
+    done
+    case $b in
+        224) ((bytes[i+1] >= 160)) || len=0 ;;
+        237) ((bytes[i+1] <= 159)) || len=0 ;;
+        240) ((bytes[i+1] >= 144)) || len=0 ;;
+        244) ((bytes[i+1] <= 143)) || len=0 ;;
+    esac
+}
+
 # Print $1 made into a service name that's easy to type: lowercase, with
-# runs of spaces, ASCII punctuation other than ._@+- and whatever
-# printable replaces in UTF-8 as one dash, no dash or dot at the start
-# or dash at the end, and at most 64 bytes long.
+# runs of spaces, ASCII punctuation other than ._@+-, whatever printable
+# replaces in UTF-8 and any byte that isn't part of a UTF-8 character as
+# one dash, no dash or dot at the start or dash at the end, and at most
+# 64 bytes long.
 name_from() {
     local upper=ABCDEFGHIJKLMNOPQRSTUVWXYZ lower=abcdefghijklmnopqrstuvwxyz
-    local punct=$' \t!"#$%&\'()*,/:;<=>?[\\]^`{|}~' out='' c p i s
+    local punct=$' \t!"#$%&\'()*,/:;<=>?[\\]^`{|}~' out='' c p i len s
     local -a bytes
-    # A name is a file's name, so it stays UTF-8 whatever the terminal
-    # takes; printable sees to how it is shown.
+    # A name is a file's name, so it is UTF-8 whatever the terminal
+    # takes (printable sees to how it is shown), and nothing but UTF-8:
+    # on macOS a file can't have any other name.
     s=$(utf8_terminal=1 printable "$1")
-    for ((i = 0; i < ${#s}; i++)); do
+    string_bytes "$s"
+    for ((i = 0; i < ${#bytes[@]}; i++)); do
         c=${s:i:1}
-        case "$upper" in
-            *"$c"*) p=${upper%%"$c"*}; c=${lower:${#p}:1} ;;
-        esac
-        case "$punct" in
-            *"$c"*) c=- ;;
-        esac
+        if ((bytes[i] < 128)); then
+            case "$upper" in
+                *"$c"*) p=${upper%%"$c"*}; c=${lower:${#p}:1} ;;
+            esac
+            case "$punct" in
+                *"$c"*) c=- ;;
+            esac
+        else
+            utf8_char "$i"
+            if ((len > 0)); then
+                c=${s:i:len}
+                i=$((i + len - 1))
+            else
+                c=-
+            fi
+        fi
         out+="$c"
     done
     while test "${out//--/-}" != "$out"; do
         out=${out//--/-}
     done
     # A long label would give a name too long to type, or even for a
-    # file to have.  Cut it, but not inside a UTF-8 character, whose
-    # bytes after the first are 0x80 to 0xBF.
+    # file to have.  Cut it, but not inside a character: the bytes of
+    # one after its first are 0x80 to 0xBF.
+    string_bytes "$out"
     i=64
-    while ((i > 0 && i < ${#out})); do
-        string_bytes "${out:i:1}"
-        ((bytes[0] >= 128 && bytes[0] < 192)) || break
+    while ((i > 0 && i < ${#bytes[@]} && bytes[i] >= 128 && bytes[i] < 192)); do
         i=$((i - 1))
     done
     out=${out:0:i}
@@ -908,25 +951,35 @@ gk() {
 # file with no integrity check, which ttp doesn't open.  Prints nothing
 # for a file that isn't encrypted with a passphrase.
 key_kind() {
-    local packets
+    local packets line tag tags=' '
     packets=$("$gpgcmd" --batch --list-only --list-packets "$1" 2> /dev/null < /dev/null)
     case "$packets" in
         *":symkey enc packet:"*) ;;
         *) return ;;
     esac
+    # gpg heads each packet with a line that gives its number, the
+    # "tag": encrypted data is 9 with no integrity check, and 18 or 20
+    # with one.  (Not every gpg also names the check of a packet 18.)
+    while IFS= read -r line; do
+        case "$line" in
+            "# off="*" tag="*)
+                tag=${line#*" tag="}
+                tags+="${tag%%[!0123456789]*} "
+                ;;
+        esac
+    done < <(printf '%s\n' "$packets")
     # Old gpg left the check out only with its old ciphers (IDEA, 3DES,
     # CAST5 and Blowfish, numbers 1 to 4).  Asking for one of them too
     # means a file that was saved with a check can't be turned into one
     # that seems never to have had it: a key file names its cipher, and
     # naming another makes it undecryptable.
-    case "$packets" in
-        *"mdc_method:"*) ;;
-        *":symkey enc packet:"*"cipher "[1234]","*":encrypted data packet:"*)
-            echo legacy
-            return
-            ;;
-        *":encrypted data packet:"*)
-            echo unchecked
+    case "$tags" in
+        *" 18 "*|*" 20 "*) ;;
+        *" 9 "*)
+            case "$packets" in
+                *":symkey enc packet:"*"cipher "[1234]","*) echo legacy ;;
+                *) echo unchecked ;;
+            esac
             return
             ;;
     esac
