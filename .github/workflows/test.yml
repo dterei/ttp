@@ -40,7 +40,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        bash: ['3.2', '4.0', '4.2', '4.4', '5.0', '5.1', '5.2', '5.3']
+        bash: ['3.2', '4.0', '4.1', '4.2', '4.3', '4.4', '5.0', '5.1', '5.2', '5.3']
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -49,8 +49,9 @@ jobs:
           persist-credentials: false
       - name: Run tests in the official bash ${{ matrix.bash }} image
         run: |
+          # python3 is for the tests of ttp on a terminal.
           docker run --rm -v "$PWD:/src" -w /src bash:${{ matrix.bash }} sh -c '
-            apk add --no-cache gnupg oath-toolkit-oathtool > /dev/null &&
+            apk add --no-cache gnupg oath-toolkit-oathtool python3 > /dev/null &&
             bash test/run-tests.sh'
 
   shellcheck:

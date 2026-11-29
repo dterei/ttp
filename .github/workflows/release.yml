@@ -24,11 +24,16 @@ jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      commit: ${{ steps.commit.outputs.sha }}
     steps:
       - uses: actions/checkout@v5
         with:
           ref: refs/tags/${{ env.TAG }}
           persist-credentials: false
+      - name: Note the commit
+        id: commit
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - name: Run tests
         run: |
           sudo apt-get update
@@ -44,9 +49,10 @@ jobs:
       id-token: write     # sign the attestation
       attestations: write # store the attestation
     steps:
+      # The commit the tests ran on, in case the tag has moved since.
       - uses: actions/checkout@v5
         with:
-          ref: refs/tags/${{ env.TAG }}
+          ref: ${{ needs.test.outputs.commit }}
           persist-credentials: false
       - name: Set the version
         # ttp --version prints "dev" except in a release, where it prints
@@ -68,4 +74,5 @@ jobs:
       - name: Attach files to the release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: gh release upload "$TAG" ttp SHA256SUMS --clobber
