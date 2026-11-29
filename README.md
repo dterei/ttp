@@ -80,9 +80,11 @@ macOS, `ttp` copies codes with `pbcopy` and otherwise works as with
 `x`, whatever X11 programs are installed.
 
 `ttp` asks for your passphrase every time it needs a key: for a code,
-and for `-v`, `-r`, `-R`, `-c` and `-C`. It reads the passphrase itself
-and hands it straight to gpg, so gpg-agent, which can remember
-passphrases, never sees it.
+and for `-v`, `-r`, `-R`, `-c` and `-C`. It asks on the terminal,
+wherever its output and messages are sent, so the prompt still shows
+with `ttp -x github 2> /dev/null`. It reads the passphrase itself and
+hands it straight to gpg, so gpg-agent, which can remember passphrases,
+never sees it.
 
 If a code has 5 seconds or less left, `ttp` says so, since a code
 pasted that late can arrive after it has expired. Many sites accept a
@@ -103,7 +105,10 @@ settings, keeping its passphrase, and only replaces the key file once
 the new one is written.
 
 If a key file has been damaged or changed since it was saved, `ttp` says
-that it couldn't decrypt it, and stops, rather than give a code.
+that it couldn't decrypt it, and stops, rather than give a code. For the
+same reason it won't open a key file that has no integrity check, other
+than those old ones from gpg before 2.1; it says how gpg can still get
+the key out of one.
 
 `ttp -R` re-encrypts every key at once, and is how to change your
 passphrase. Keys saved by older versions of `ttp` may each have their
@@ -116,7 +121,13 @@ re-encrypted, are left as they were and listed at the end, and running
 `ttp -R` again is safe.
 
 Service names are used as file names, so they can't contain `/` or
-control characters, or start with `-` or `.`.
+control characters, or start with `-` or `.`. (`ttp` 1.2 could save a
+key under a name with a control character in it, from a QR code or a
+file with Windows line endings. Such a key still works: Tab completion
+types its name.) Wherever `ttp` shows a name on the terminal, a
+character that would act on the terminal, or not show at all, is shown
+as `?`; `ttp -l` prints names as they are when its output goes to a
+program or a file.
 
 A key can be a base32 secret or an `otpauth://totp/` URI, such as the
 ones in QR codes. URIs may set `digits` (1 to 10), `period`, and
@@ -155,10 +166,16 @@ pipe it in rather than paste it:
     wl-paste | ttp -C                       # Linux, Wayland
     xclip -o -selection clipboard | ttp -C  # Linux, X11
 
-`ttp` imports nothing from an export it can't read, so one that was cut
-short isn't taken for a smaller one. When an export is split over
-several QR codes, `ttp` says which part each one is: import them all
-before removing anything from your phone.
+`ttp -C < file` works too. What is piped in or read from a file is read
+to its end, empty lines and all, and is what `ttp` imports, whatever QR
+codes are on screen; the questions are still asked on the terminal.
+
+`ttp` imports nothing from an export it can't read, or that doesn't end,
+as Google Authenticator's do, by saying how many parts it has. So an
+export that was cut short isn't taken for a smaller one, even when the
+cut falls just after an account. When an export is split over several
+QR codes, `ttp` says which part each one is: import them all before
+removing anything from your phone.
 
 To import a single account, run `ttp -c` _service_ with the QR code on
 screen, and answer `y` when `ttp` asks about that account, or paste the
@@ -186,7 +203,9 @@ Master [git repository](https://github.com/dterei/ttp):
 The tests need only bash and gpg, and leave your keys alone: they use a
 temporary directory and their own GnuPG home. If
 [`oathtool`](https://www.nongnu.org/oath-toolkit/) is installed, they
-also check `ttp`'s codes against it, and if zsh is, its tab completion.
+also check `ttp`'s codes against it; if zsh is, its tab completion; and
+if python3 is, what `ttp` does on a real terminal, which
+`test/terminal.py` gives them.
 They run `ttp` with whichever bash runs the test script, so
 `/bin/bash test/run-tests.sh` on macOS tests the system's bash 3.2.
 
