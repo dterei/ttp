@@ -1217,7 +1217,9 @@ plain_key() {
 # anything.
 #   pass     a passphrase packet that names AES256
 #   data     encrypted data with an integrity check (packet 18)
-#   newdata  encrypted data in gpg's newer form (packet 20)
+#   newdata  encrypted data in gpg's newer form (packet 20): its four
+#            bytes of settings and 47 more, as gpg calls a packet 20
+#            of fewer than 19 bytes too short
 #   olddata  encrypted data with no integrity check (packet 9)
 #   public   a packet for a public key
 #   marker   the packet that old versions of PGP began with
@@ -1228,13 +1230,19 @@ made_of() {
         case $name in
             pass) printf '\303\015\004\011\003\002\241\242\243\244\245\246\247\250\140' ;;
             data) printf '\322\014\001\002\003\004\005\006\007\010\011\012\013\014' ;;
-            newdata) printf '\324\004\001\011\002\020' ;;
+            newdata) printf '\324\063\001\011\002\020%047d' 0 ;;
             olddata) printf '\311\014\001\002\003\004\005\006\007\010\011\012\013\014' ;;
             public) printf '\301\015\003\001\002\003\004\005\006\007\010\001\000\010\377' ;;
             marker) printf '\312\003PGP' ;;
             plain) plain_key ;;
         esac
     done
+}
+# numbers_in FILE: the numbers of the packets that gpg lists in FILE,
+# with a space after each.
+numbers_in() {
+    "$real_gpg" --batch --list-only --list-packets "$1" 2> /dev/null < /dev/null |
+        sed -n 's/^# off=.* tag=\([0-9][0-9]*\).*/\1/p' | tr '\n' ' '
 }
 legacy_key "$tmp/legacy.gpg"
 plain_key > "$tmp/config/ttp/foreign-plain.gpg"
@@ -1247,7 +1255,11 @@ plain_key > "$tmp/config/ttp/foreign-plain.gpg"
     printf '\301\015\003\001\002\003\004\005\006\007\010\001\000\010\377'
     cat "$tmp/whole.gpg"
 } > "$tmp/config/ttp/foreign-public.gpg"
-made_of pass public data > "$tmp/config/ttp/foreign-between.gpg"
+{
+    dd if="$tmp/whole.gpg" bs=1 count=15 2> /dev/null
+    made_of public
+    dd if="$tmp/whole.gpg" bs=1 skip=15 2> /dev/null
+} > "$tmp/config/ttp/foreign-between.gpg"
 {
     printf '\312\003PGP'
     cat "$tmp/legacy.gpg"
@@ -1283,6 +1295,26 @@ check "foreign key file (two): gpg would decrypt it" "$key" \
     "$(printf 'test-passphrase\n' | "$real_gpg" --batch --pinentry-mode loopback -q --passphrase-fd 0 \
         --ignore-mdc-error -d "$tmp/config/ttp/foreign-two.gpg" 2> /dev/null)"
 for name in plain half public between marker text bare data first two more after; do
+    # Each is foreign for the packets its description names, in that
+    # order: 1 is a packet for a public key, 3 a passphrase packet, 9
+    # and 18 encrypted data, 10 the marker, 11 a key that isn't
+    # encrypted, and gpg has no name for 60 and 61.
+    case $name in
+        plain) numbers="11 " ;;
+        half) numbers="3 11 " ;;
+        public) numbers="1 3 18 " ;;
+        between) numbers="3 1 18 " ;;
+        marker) numbers="10 3 9 " ;;
+        text) numbers="61 3 9 " ;;
+        bare) numbers="3 " ;;
+        data) numbers="9 " ;;
+        first) numbers="9 3 " ;;
+        two) numbers="3 3 9 " ;;
+        more) numbers="3 18 9 " ;;
+        after) numbers="3 18 60 " ;;
+    esac
+    check "foreign key file ($name): the packets that gpg lists in it" "$numbers" \
+        "$(numbers_in "$tmp/config/ttp/foreign-$name.gpg")"
     check_kind "foreign key file ($name): kind" foreign "$tmp/config/ttp/foreign-$name.gpg"
     for mode in -x -xv; do
         run $mode "foreign-$name"
@@ -1298,12 +1330,22 @@ for name in plain half public between marker text bare data first two more after
     done
 done
 # So is a file made up in any other way of such packets.  The first
-# three here are made up as a key file is, to show that gpg lists these
-# packets as what they are.  The others have a packet between the
-# passphrase packet and the data, a packet after the data, or no data.
+# three here are made up as a key file is.  The others have a packet
+# before the passphrase packet or in its place, a packet between it and
+# the data, a packet after the data, or no data.  (Two of them gpg
+# writes itself, to a key made with its defaults: "public pass newdata"
+# for "gpg -c -e" and "public newdata" for "gpg -e".  It decrypts those
+# with the private key, whatever passphrase it is given.)  For each
+# file, gpg must list the packets that it is made up of, so that it is
+# foreign for what its name says and not for a packet that gpg makes
+# nothing of.
 for parts in "pass data" "pass newdata" "pass olddata" \
-        "pass public newdata" "pass public olddata" "pass marker data" "pass pass data" \
+        "public pass newdata" "public pass olddata" \
+        "public data" "public newdata" "public olddata" \
+        "pass public data" "pass public newdata" "pass public olddata" \
+        "pass marker data" "pass pass data" \
         "pass data data" "pass data newdata" "pass data plain" \
+        "pass newdata newdata" "pass newdata data" "pass newdata plain" \
         "pass olddata olddata" "pass olddata data" "pass olddata plain" \
         "pass pass"; do
     case $parts in
@@ -1311,8 +1353,22 @@ for parts in "pass data" "pass newdata" "pass olddata" \
         "pass olddata") want=unchecked ;;
         *) want=foreign ;;
     esac
+    numbers=
+    for part in $parts; do
+        case $part in
+            pass) numbers+="3 " ;;
+            data) numbers+="18 " ;;
+            newdata) numbers+="20 " ;;
+            olddata) numbers+="9 " ;;
+            public) numbers+="1 " ;;
+            marker) numbers+="10 " ;;
+            plain) numbers+="11 " ;;
+        esac
+    done
     # shellcheck disable=SC2086
     made_of $parts > "$tmp/made.gpg"
+    check "file made up of the packets $parts: gpg lists them as that" "$numbers" \
+        "$(numbers_in "$tmp/made.gpg")"
     check_kind "file made up of the packets $parts: kind" "$want" "$tmp/made.gpg"
 done
 # -r can't upgrade one, so -l doesn't say to; and -r leaves it alone.
@@ -1330,9 +1386,11 @@ rm -f "$tmp/config/ttp"/foreign-*.gpg
 # and calls a success, a passphrase packet alone and one that comes
 # after data too short to hold anything.  gpg calls the second a
 # success only when its gpg.conf sets neither cipher-algo nor
-# s2k-digest-algo: with the tests' own, which sets both, gpg 2.4 stops
-# at such a file whatever ttp makes of it.  So these use a gpg whose
-# gpg.conf is empty.
+# s2k-digest-algo (and it has the IDEA cipher): with the tests' own,
+# which sets both, gpg 2.4 stops at such a file whatever ttp makes of
+# it.  So these use a gpg whose gpg.conf is empty; and as not every gpg
+# need call that file a success even then, they also look for what ttp
+# says of a file that it doesn't give to gpg at all.
 # gpg_with_conf DIR LINE...: make $tmp/DIR/gpg, a gpg whose gpg.conf
 # holds these lines and no others.
 gpg_with_conf() {
@@ -1372,6 +1430,8 @@ for name in plain bare short; do
     check "-xc when the newest key file is foreign ($name): exit status" 1 "$?"
     check_contains "-xc when the newest key file is foreign ($name): message" \
         "couldn't decrypt planted's key, your newest, to check the passphrase" "$out"
+    check_contains "-xc when the newest key file is foreign ($name): says that it is no key file" \
+        "$prog: $tmp/foreign/planted.gpg isn't a key file as $prog or 'gpg -c' saves one, so $prog won't use it" "$out"
     check "-xc when the newest key file is foreign ($name): no key saved" no \
         "$(test -e "$tmp/foreign/new.gpg" && echo yes || echo no)"
     rm -f "$tmp/foreign/new.gpg" "$tmp/foreign/planted.gpg"
@@ -1596,22 +1656,28 @@ out=$(keydir=$tmp/config/ttp ttydev=$tmp/answers gpgcmd=$tmp/badencbin/gpg main 
 check "-xc when gpg saves a legacy key: the key is kept" "0 legacy" "$? $(key_kind "$tmp/config/ttp/kept.gpg")"
 rm -f "$tmp/config/ttp/kept.gpg"
 
-# What ttp prints is its questions and what it has done.  Whatever else
-# it has to say goes to stderr, and the codes that it works out to see
-# whether a key is a valid one go nowhere.  The tests above read the two
-# together; here they are apart, wherever a key is saved.
+# Where a key is saved, what ttp prints is what it has done, and what
+# -c and -C say to enter.  Its other questions go to the terminal (to
+# stderr here, where there is none), whatever else it has to say goes
+# to stderr, and the codes that it works out to see whether a key is a
+# valid one go nowhere.  The tests above read the two together; here
+# they are apart.
 mkdir -p "$tmp/apart"
 cp "$tmp/config/ttp/demo.gpg" "$tmp/apart/first.gpg"
 touch -t 200001010000 "$tmp/apart/first.gpg"
 # apart GPG ANSWERS ARGS...: run ttp with $tmp/apart as its key
 # directory and GPG as its gpg, typing ANSWERS (with \n escapes) at its
-# prompts.  Print its exit status and what it printed.
+# prompts.  Print its exit status and what it printed; and after that
+# any line of digits alone that it wrote to stderr, as a code would be:
+# none belongs there either.
 apart() {
-    local gpg=$1 printed
+    local gpg=$1 printed status
     printf '%b' "$2" > "$tmp/answers"
     shift 2
-    printed=$(keydir=$tmp/apart ttydev=$tmp/answers gpgcmd=$gpg main "$@" 2> /dev/null)
-    printf '%s %s\n' "$?" "$printed"
+    printed=$(keydir=$tmp/apart ttydev=$tmp/answers gpgcmd=$gpg main "$@" 2> "$tmp/stderr")
+    status=$?
+    printf '%s %s\n' "$status" "$printed"
+    sed -n 's/^[0-9][0-9]*$/and on stderr: &/p' "$tmp/stderr"
 }
 question="Enter Base32-encoded authenticator key: "
 check "-xc with a key there already: prints its question and no more" "0 $question" \
