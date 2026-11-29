@@ -985,49 +985,21 @@ gk() {
 # "old" for weaker ones, "legacy" for a file with no integrity check at
 # all, as gpg before 2.1 wrote by default, and "unchecked" for any other
 # file with no integrity check, which ttp doesn't open.  Nor does it
-# open a "foreign" one, which has something in it besides passphrase
-# packets and encrypted data.  Prints nothing for a file in which gpg
-# shows no passphrase packet.
+# open a "foreign" one, which isn't made up as a key file is.  Prints
+# nothing for a file in which gpg shows no passphrase packet.
 key_kind() {
-    local packets line tag tags=' ' keyed='' legacy=1 foreign=''
+    local packets line tag tags=' ' keyed='' legacy=1
     packets=$("$gpgcmd" --batch --list-only --list-packets "$1" 2> /dev/null < /dev/null)
     # gpg heads each packet with a line that gives its number, the
     # "tag": 3 is a passphrase packet, and encrypted data is 9 with no
     # integrity check, and 18 or 20 with one.  (Not every gpg also names
     # the check of a packet 18.)  A line that starts with the packet's
     # kind follows; text from inside a packet never starts a line.
-    #
-    # A key file is passphrase packets and encrypted data, which is all
-    # that gpg puts in one.  From a file with anything else in it, gpg
-    # may give a key without needing the passphrase: what is encrypted
-    # to a public key as well it decrypts with the private key, and
-    # what isn't encrypted it copies out, whatever passphrase it is
-    # given.  Such a file is foreign.
-    #
-    # Old gpg left the integrity check out only with its old ciphers
-    # (IDEA, 3DES, CAST5 and Blowfish, numbers 1 to 4), and wrote one
-    # passphrase packet, which names the cipher, and the data.  A legacy
-    # key is a file of just that: no packet but passphrase packets and
-    # data with no check, and every passphrase packet naming an old
-    # cipher and holding no key of its own for the data.  Whichever
-    # packet gpg then goes by, it decrypts with an old cipher: so a file
-    # that was saved with a check can't be turned into one that seems
-    # never to have had it, as a key file names its cipher and naming
-    # another makes it undecryptable; and nothing put before or after
-    # the packets of a file with another cipher makes a legacy key of
-    # it.  Nor does adding a packet 9 to a file: it has its packet 18
-    # still.
     while IFS= read -r line; do
         case "$line" in
             "# off="*" tag="*)
                 tag=${line#*" tag="}
-                tag=${tag%%[!0123456789]*}
-                tags+="$tag "
-                case "$tag" in
-                    3|9) ;;
-                    18|20) legacy= ;;
-                    *) foreign=1 ;;
-                esac
+                tags+="${tag%%[!0123456789]*} "
                 ;;
             ":symkey enc packet:"*)
                 keyed=1
@@ -1039,24 +1011,44 @@ key_kind() {
                 ;;
         esac
     done < <(printf '%s\n' "$packets")
-    if test -n "$foreign"; then
-        echo foreign
-        return
-    fi
-    test -n "$keyed" || return
-    # Only a file seen to have a packet 9 is without a check: should a
-    # gpg not give the numbers, no key is taken for a legacy one.
+    # A key file is one passphrase packet and then one packet of
+    # encrypted data, which is all that gpg writes when it encrypts
+    # with a passphrase.  gpg makes the key for the data from the
+    # passphrase, and the data shows whether that was the right one.
+    # From a file made up in any other way, gpg may make something
+    # whatever passphrase it is given.  What is encrypted to a public
+    # key as well it decrypts with the private key, and what isn't
+    # encrypted it copies out.  Of passphrase packets with no data it
+    # makes nothing, and reports success.  Data that comes before its
+    # passphrase packet it takes for PGP 2's, where nothing shows
+    # whether the passphrase is right.  Such a file is foreign.
+    #
+    # Should a gpg not give the numbers, no file is foreign, so that
+    # keys can still be read; and none is a legacy key, as only a file
+    # seen to have a packet 9 is without a check.
     case "$tags" in
-        *" 18 "*) ;;
-        *" 9 "*)
-            if test -n "$legacy"; then
-                echo legacy
-            else
-                echo unchecked
-            fi
+        ' '|' 3 9 '|' 3 18 '|' 3 20 ') ;;
+        *)
+            echo foreign
             return
             ;;
     esac
+    test -n "$keyed" || return
+    # Old gpg left the integrity check out only with its old ciphers
+    # (IDEA, 3DES, CAST5 and Blowfish, numbers 1 to 4).  A legacy key
+    # is a file as it wrote them: its passphrase packet names an old
+    # cipher and holds no key of its own for the data.  So a file that
+    # was saved with a check can't be turned into one that seems never
+    # to have had it: a key file names its cipher, and naming another
+    # makes it undecryptable.
+    if test "$tags" = ' 3 9 '; then
+        if test -n "$legacy"; then
+            echo legacy
+        else
+            echo unchecked
+        fi
+        return
+    fi
     case "$packets" in
         *"cipher 9,"*"hash 10"*"count 65011712"*) echo current ;;
         *) echo old ;;
@@ -1130,7 +1122,7 @@ ask_pass() {
 # them); otherwise it's asked for twice, to catch typos.  A mistake gets
 # two more tries, as the answers given before this one would be lost.
 ask_new_pass() {
-    local f newest='' first tries=3
+    local f newest='' first secret tries=3
     for f in "$keydir"/*.gpg; do
         if test -f "$f" && { test -z "$newest" || test "$f" -nt "$newest"; }; then
             newest=$f
@@ -1142,9 +1134,20 @@ ask_new_pass() {
         tries=$((tries - 1))
         if test -n "$newest"; then
             ask_pass "Passphrase: " || exit 1
-            decrypt_with "$newest" "$pass" > /dev/null
+            secret=$(decrypt_with "$newest" "$pass")
             case $? in
-                0) return 0 ;;
+                0)
+                    # gpg's word is not enough: what it decrypted must be
+                    # a key, as wherever else ttp opens one.  From a file
+                    # that it can make nothing of, some gpg may still
+                    # report success, whatever the passphrase.
+                    if printf '%s\n' "$secret" | totp 0 > /dev/null 2>&1; then
+                        return 0
+                    fi
+                    printf "%s: %s's key, your newest, isn't a valid key, so the passphrase can't be checked with it\n" \
+                        "$prog" "$f" >&2
+                    exit 1
+                    ;;
                 1)
                     printf "%s: that isn't your keys' passphrase: it doesn't open %s's key ('%s -R' can give all your keys one passphrase)\n" \
                         "$prog" "$f" "$prog" >&2
@@ -1228,15 +1231,15 @@ decrypt_with() {
     # gpg refuses a file that has no integrity check unless told to go
     # on.  Only tell it to for a legacy key, which never had one: for
     # any other key the option would let a failed check pass.  And gpg
-    # isn't asked about a foreign file at all: what it made of one
-    # would not show that the passphrase is right, or that the key is
-    # one that was saved with it.
+    # isn't asked to decrypt a foreign file at all: what it made of
+    # one would not show that the passphrase is right, or that the key
+    # is one that was saved with it.
     kind=$(key_kind "$1")
     case "$kind" in
         legacy) decrypt_opts+=(--ignore-mdc-error) ;;
         foreign)
-            printf "%s: %s isn't a key file encrypted with a passphrase alone, so %s won't use it; if you trust the file, 'gpg -d' shows the key in it, for '%s -c' to save again\n" \
-                "$prog" "$(printable "$1")" "$prog" "$prog" >&2
+            printf "%s: %s isn't a key file as %s or 'gpg -c' saves one, so %s won't use it; if you trust the file, 'gpg -d' may show the key in it: move the file away, then save the key again with '%s -c'\n" \
+                "$prog" "$(printable "$1")" "$prog" "$prog" "$prog" >&2
             return 2
             ;;
     esac
@@ -1249,7 +1252,7 @@ decrypt_with() {
     if test $rc -eq 0; then
         printf '%s\n' "$out"
     elif test $rc -ne 1 && test "$kind" = unchecked; then
-        printf "%s: %s has no integrity check, so %s won't use it; if you trust the file, 'gpg --ignore-mdc-error -d' shows the key in it, for '%s -c' to save again\n" \
+        printf "%s: %s has no integrity check, so %s won't use it; if you trust the file, 'gpg --ignore-mdc-error -d' shows the key in it: move the file away, then save the key again with '%s -c'\n" \
             "$prog" "$(printable "$1")" "$prog" "$prog" >&2
     fi
     return $rc
@@ -1284,14 +1287,26 @@ encrypt_to() {
     rm -f "$newfile"
     if "$gpgcmd" "${gpgoptions[@]}" "${gpgencrypt[@]}" --batch \
             --passphrase-fd 4 -c -o "$newfile" 4< <(printf '%s\n' "$2"); then
-        # Have the new file on disk before it takes the key's name, or a
-        # power cut soon after could leave an empty key file.  A sync
-        # that doesn't take a file name writes everything out.
-        { sync "$newfile" || sync; } > /dev/null 2>&1
-        if mv -f "$newfile" "$1"; then
-            tmpfile=
-            return 0
-        fi
+        # A setting in gpg.conf can have gpg leave the integrity check
+        # out, whatever it is asked for here.  A key file that ttp
+        # wouldn't open again is not kept, and any old one stays.
+        case $(key_kind "$newfile") in
+            unchecked|foreign)
+                printf "%s: gpg didn't save the key in a form that %s opens, so it isn't kept; a setting in gpg.conf can be the cause, such as rfc2440\n" \
+                    "$prog" "$prog" >&2
+                ;;
+            *)
+                # Have the new file on disk before it takes the key's
+                # name, or a power cut soon after could leave an empty
+                # key file.  A sync that doesn't take a file name writes
+                # everything out.
+                { sync "$newfile" || sync; } > /dev/null 2>&1
+                if mv -f "$newfile" "$1"; then
+                    tmpfile=
+                    return 0
+                fi
+                ;;
+        esac
     fi
     rm -f "$newfile"
     tmpfile=

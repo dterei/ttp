@@ -108,10 +108,18 @@ If a key file has been damaged or changed since it was saved, `ttp` says
 that it couldn't decrypt it, and stops, rather than give a code. For the
 same reason it won't open a key file that has no integrity check, other
 than those old ones from gpg before 2.1; it says how gpg can still get
-the key out of one. Nor will it use a file that isn't encrypted with a
-passphrase alone: gpg would decrypt one that is also encrypted to a
-public key with your private key, and copy out one that isn't encrypted
-at all, whatever passphrase you typed.
+the key out of one. Nor does it save one: if a setting in `gpg.conf`,
+such as `rfc2440`, has gpg leave the check out, `ttp` says so and keeps
+nothing.
+
+Nor will `ttp` use a file that isn't made up as a key file is, of one
+message encrypted with a passphrase and nothing else. From other files
+gpg can give a key whatever passphrase you typed: it decrypts what is
+also encrypted to your public key with your private key, and copies out
+what isn't encrypted at all. While a file that `ttp` won't use is the
+newest in your key directory, `ttp -c` and `ttp -C` save nothing, as
+they check your passphrase against the newest key there: move the file
+away.
 
 `ttp -R` re-encrypts every key at once, and is how to change your
 passphrase. Keys saved by older versions of `ttp` may each have their
@@ -135,10 +143,10 @@ character that would act on the terminal is shown as `?`, and so are
 the commonest of the characters that don't show at all; `ttp -l` prints
 names as they are when its output goes to a program or a file. In a
 locale that isn't UTF-8 `ttp` can't take the terminal for a UTF-8 one,
-and shows `?` for many characters beyond ASCII too. That is so when
-`LANG` is unset or `C`, and also when it names a locale the system
-hasn't got, as can happen over `ssh` or in a container: `locale -a`
-lists the ones it has. The names themselves are not changed.
+and shows `?` for many characters beyond ASCII too. On most systems
+that is so when `LANG` is unset or `C`, and also when it names a locale
+the system hasn't got, as can happen over `ssh` or in a container:
+`locale -a` lists the ones it has. The names themselves are not changed.
 
 A key can be a base32 secret or an `otpauth://totp/` URI, such as the
 ones in QR codes. URIs may set `digits` (1 to 10), `period`, and
