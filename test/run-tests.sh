@@ -7,7 +7,16 @@
 #
 # ttp itself is run with the same bash.  Requires gpg.  Nothing outside
 # a temporary directory is touched; gpg runs with its own GNUPGHOME, and
-# ttp reads passphrases from a file instead of the terminal.
+# ttp reads passphrases from a file instead of the terminal.  A few
+# tests near the end do use a terminal, one of their own that python3
+# gives them (test/terminal.py), where python3 is installed.
+#
+# If one check about a wrong passphrase fails, with gpg saying that the
+# "encrypted message has been manipulated", run the tests again.  A
+# wrong passphrase gets past gpg's first check once in 65,536 tries, and
+# gpg then reports the file as damaged, as it must.  The tests type a
+# wrong passphrase at some forty freshly saved keys, so about one run in
+# two thousand meets this.
 
 # The tests share globals such as hash_in and hash_out with ttp.
 # shellcheck disable=SC2034,SC2154
@@ -81,6 +90,9 @@ trap cleanup EXIT
 
 # shellcheck source=/dev/null
 source "$ttp"
+# The tests run in the C locale, but as on a terminal that takes UTF-8,
+# as most do, apart from the ones that try the other kind.
+utf8_terminal=1
 
 echo "Testing sha1"
 hash_in=()
@@ -316,6 +328,15 @@ for param in algorithm digits period; do
     check_contains "control characters in a bad $param are not repeated" ": ?[2JX" "$out"
 done
 
+# Nor can what it repeats be made into control characters by an echo
+# set, in the environment, to act on backslashes.
+for param in algorithm digits period; do
+    # shellcheck disable=SC2016
+    out=$(printf '%s\n' "otpauth://totp/a?secret=$key&$param="'\033[2JX\c' \
+        | BASHOPTS=xpg_echo "$BASH" -c 'source "$1"; totp 30' ttp "$ttp" 2>&1)
+    check_contains "backslashes in a bad $param are printed as they are" ': \033[2JX\c' "$out"
+done
+
 # The time is checked like the rest: it must be a number.
 rm -f "$tmp/pwned"
 out=$(echo "$key" | totp "a[\$(touch $tmp/pwned)]" 2>&1)
@@ -412,7 +433,9 @@ expect_bad_export() {
 expect_bad_export "export with invalid base64" "otpauth-migration://offline?data=ab!d"
 expect_bad_export "truncated export" "${export_two_raw:0:60}"
 expect_bad_export "export with a bad wire type" "otpauth-migration://offline?data=Dw"
-check "empty export" "" "$(migration_uris "otpauth-migration://offline?data=" 2>&1)"
+expect_bad_export "export with nothing in it" "otpauth-migration://offline?data="
+check "export with no keys in it" "0:" \
+    "$(migration_uris "otpauth-migration://offline?data=EAEYASAA" 2>&1; echo "$?:")"
 check "qr_uris expands exports among other codes" \
     "otpauth://totp/A?secret=$key"$'\n'"$uri_alice"$'\n'"$uri_bob" \
     "$(printf 'QR-Code:https://example.com\nQR-Code:otpauth://totp/A?secret=%s\nQR-Code:%s\n' "$key" "$export_two" | qr_uris)"
@@ -428,11 +451,25 @@ check "qr_uris: after doing the other lines" "otpauth://totp/A?secret=$key" "$(c
 # came before the cut: here that would be alice's.
 check "truncated export: no keys from the part that can be read" "" \
     "$(migration_uris "${export_two_raw:0:120}" 2> /dev/null)"
+# Cut just after a key, what is left can be read, as a smaller export.
+# But an export ends by saying how many parts it has, and these don't:
+# the first stops after alice, the second after bob, the third after the
+# version number that follows the keys.
+for cut in "after its first key:${export_two_raw:0:111}" "after its last key:${export_two_raw:0:139}" \
+        "before its part count:${export_two_raw:0:141}"; do
+    out=$(migration_uris "${cut#*:}" 2>&1)
+    check "export cut ${cut%%:*}: exit status" 1 "$?"
+    check "export cut ${cut%%:*}: only the message" \
+        "$prog: bad Google Authenticator export: its end is missing" "$out"
+done
+# With the part count there, all the keys came before it.
+check "export cut after its part count: whole" "$uri_alice"$'\n'"$uri_bob" \
+    "$(migration_uris "${export_two_raw:0:144}" 2>&1)"
 
 check "uri_encode of a name that looks like an option of echo" "-n" "$(uri_encode 45 110)"
 check "export with an account named like an option of echo" \
     "otpauth://totp/Bank:-n?secret=$key&issuer=Bank" \
-    "$(migration_uris 'otpauth-migration://offline?data=CiYKFDEyMzQ1Njc4OTAxMjM0NTY3ODkwEgItbhoEQmFuayABKAEwAg%3D%3D')"
+    "$(migration_uris 'otpauth-migration://offline?data=CiYKFDEyMzQ1Njc4OTAxMjM0NTY3ODkwEgItbhoEQmFuayABKAEwAhABGAEgAA%3D%3D')"
 string_bytes $'a\t~\200\377%'
 check "string_bytes" "97 9 126 128 255 37" "${bytes[*]}"
 string_bytes ""
@@ -495,6 +532,9 @@ check "uri_names: issuer from the label" "Big Co" "$issuer"
 check "uri_names: account without the space" "me" "$account"
 uri_names "otpauth://totp/bob?secret=$key"
 check "uri_names: no issuer" ":bob" "$issuer:$account"
+# %00 is a null byte, which bash can't keep, and newer ones warn about.
+out=$(uri_names "otpauth://totp/Git%00Hub:al%00ice?secret=$key&issuer=Git%00Hub" 2>&1; echo "$label|$issuer")
+check "uri_names: a null byte is left out, without a word" "GitHub:alice|GitHub" "$out"
 mkdir -p "$tmp/nokeys"
 issuer=GitHub account=me
 names=()
@@ -517,15 +557,66 @@ check "printable: C1 controls in UTF-8" "a?31m?b" "$(printable $'a\302\23331m\30
 check "printable: line separators and direction overrides" "a??b?" \
     "$(printable $'a\342\200\250\342\200\256b\342\200\252')"
 check "printable: direction isolates" "?a?" "$(printable $'\342\201\246a\342\201\251')"
+check "printable: zero-width characters and direction marks" "a?b?c?d?e?f?g?" \
+    "$(printable $'a\342\200\213b\342\200\215c\342\200\217d\342\201\240e\342\201\244f\357\273\277g\330\234')"
 check "printable: the characters next to those are kept" \
-    $'\302\240\342\200\247\342\200\257\342\201\245\342\201\252' \
-    "$(printable $'\302\240\342\200\247\342\200\257\342\201\245\342\201\252')"
+    $'\302\240\342\200\247\342\200\257\342\201\245\342\201\252\342\200\212\342\200\220\342\201\237\330\233\357\273\276' \
+    "$(printable $'\302\240\342\200\247\342\200\257\342\201\245\342\201\252\342\200\212\342\200\220\342\201\237\330\233\357\273\276')"
+# A terminal that doesn't take UTF-8 acts on bytes 0x80 to 0x9f wherever
+# they are: 0x9b there is what ESC [ is anywhere.  On one that does take
+# it, they are parts of characters, such as the second byte of a sharp s.
+check "printable: on a terminal that doesn't take UTF-8, no byte from 0x80 to 0x9f" \
+    $'a?31m Stra\303?e ?\240\377' "$(utf8_terminal='' printable $'a\23331m Stra\303\237e \205\240\377')"
+check "printable: on one that does, they are parts of characters" \
+    $'a\23331m Stra\303\237e' "$(printable $'a\23331m Stra\303\237e')"
+
+# What the terminal takes is read from the locale's name, the only sign
+# there is of it.  The locale needn't be installed for that.
+# terminal_for VAR=VALUE...: print 1 if ttp, started with only those
+# locale variables, takes the terminal for a UTF-8 one, or else 0.
+terminal_for() {
+    (
+        unset LC_ALL LC_CTYPE LANG
+        # shellcheck disable=SC2016
+        env "$@" "$BASH" -c 'source "$1"; echo "${utf8_terminal:-0}"' ttp "$ttp"
+    ) 2> /dev/null
+}
+check "UTF-8 terminal: LC_ALL says so" 1 "$(terminal_for LC_ALL=en_US.UTF-8)"
+check "UTF-8 terminal: LANG says so, in small letters" 1 "$(terminal_for LANG=de_DE.utf8)"
+check "UTF-8 terminal: LC_CTYPE counts before LANG" 1 "$(terminal_for LANG=C LC_CTYPE=C.UTF-8)"
+check "UTF-8 terminal: LC_ALL counts before both" 0 "$(terminal_for LC_ALL=C LC_CTYPE=C.UTF-8 LANG=C.UTF-8)"
+check "UTF-8 terminal: not in a Latin-1 locale" 0 "$(terminal_for LANG=en_US.ISO-8859-1)"
+check "UTF-8 terminal: not with no locale at all" 0 "$(terminal_for TERM=dumb)"
 check "name_from: control characters become dashes" "evil-2j-corp" "$(name_from $'Evil\033[2J\r\nCorp\a')"
 check "name_from: so do C1 controls and direction overrides" "a-b" "$(name_from $'a\302\233\342\200\256b')"
+check "name_from: and characters that don't show" "git-hub" "$(name_from $'Git\342\200\213Hub\357\273\277')"
+# A name is a file's name, so its UTF-8 is kept whole whatever the
+# terminal takes.
+check "name_from: UTF-8 is kept on a terminal that doesn't take it" $'stra\303\237e' \
+    "$(utf8_terminal='' name_from $'Stra\303\237e')"
+# A long label doesn't give a name too long to type, or for a file.
+long=
+for ((i = 0; i < 100; i++)); do
+    long+=x
+done
+check "name_from: a long label is cut to 64 bytes" "${long:0:64}" "$(name_from "$long")"
+check "name_from: a shorter one is not" "${long:0:64}" "$(name_from "${long:0:64}")"
+check "name_from: the cut is not inside a UTF-8 character" "${long:0:63}" \
+    "$(name_from "${long:0:63}"$'\303\251'"$long")"
+check "name_from: nor inside a longer one" "${long:0:62}" "$(name_from "${long:0:62}"$'\342\202\254'"$long")"
+check "name_from: a character that just fits is kept" "${long:0:62}"$'\303\251' \
+    "$(name_from "${long:0:62}"$'\303\251'"$long")"
+check "name_from: no dash is left at the cut" "${long:0:63}" "$(name_from "${long:0:63} $long")"
 for name in $'a\033b' $'a\nb' $'a\tb' $'\177'; do
     check "valid_name: no control characters ($(printable "$name"))" no "$(valid_name "$name" && echo yes || echo no)"
 done
 check "valid_name: other characters are fine" yes "$(valid_name "Zoë's bank @home" && echo yes || echo no)"
+# A key that ttp 1.2 saved under a name with a control character in it
+# can still be named; nothing else that valid_name refuses can.
+check "key_name: a control character is allowed" yes "$(key_name $'github\r' && echo yes || echo no)"
+for name in '' ../x a/b .hidden -dash; do
+    check "key_name: not '$name'" no "$(key_name "$name" && echo yes || echo no)"
+done
 
 # Names chosen in one import are compared without regard to case, as
 # they may be the same file.
@@ -540,6 +631,27 @@ check "name_taken: a name is not a pattern" no "$(keydir=$tmp/nokeys name_taken 
 issuer=GitHub account=bob names=(GitHub)
 check "suggest_name: not a name that differs only in case" github-bob "$(keydir=$tmp/nokeys suggest_name)"
 names=()
+
+# What is pasted or piped in to -C.  Typed, an empty line ends it;
+# piped, every line is read, as a file can have empty lines anywhere.
+paste_x="otpauth://totp/X?secret=$key"
+paste_y="otpauth-migration://offline?data=EAEYASAA"
+check "pasted_uris: typed, an empty line ends them" "$paste_x" \
+    "$(printf '%s\n\n%s\n' "$paste_x" "$paste_y" | pasted_uris 1)"
+check "pasted_uris: typed, so does a line of blanks" "$paste_x" \
+    "$(printf '%s\n \t\n%s\n' "$paste_x" "$paste_y" | pasted_uris 1)"
+check "pasted_uris: piped, lines after an empty one are read too" "$paste_x"$'\n'"$paste_y" \
+    "$(printf '%s\n\n \t\n\r\n%s\n' "$paste_x" "$paste_y" | pasted_uris '')"
+check "pasted_uris: blanks and carriage returns come off, and the last line needs no newline" \
+    "$paste_x"$'\n'"QR-Code:$paste_y" \
+    "$(printf ' \t%s\r\nQR-Code:%s \r' "$paste_x" "$paste_y" | pasted_uris '')"
+check "pasted_uris: a byte-order mark comes off the first line" "$paste_x" \
+    "$(printf '\357\273\277%s\n' "$paste_x" | pasted_uris '')"
+check "pasted_uris: but only there" "$paste_x" \
+    "$(printf '%s\n\357\273\277%s\n' "$paste_x" "$paste_y" | pasted_uris '' 2> /dev/null)"
+check "pasted_uris: says when it ignores a line" \
+    "$prog: ignoring a line that isn't an otpauth://totp/ or otpauth-migration:// URI" \
+    "$(printf 'otpauth://hotp/X\n' | pasted_uris '' 2>&1)"
 
 # A passphrase is tried as typed, then as gpg's own prompt would have
 # read it, which is how keys were saved before ttp read it itself.
@@ -596,10 +708,11 @@ export OSTYPE=linux-gnu
 printf 'test-passphrase\n' > "$tmp/tty"
 
 # ttp_cmd ARGS...: run ttp as a program of its own, as "$BASH" "$ttp"
-# would, but with $tmp/tty as its terminal.  ttp only calls main when it
-# is run, not when it is sourced, so this sources it and calls main.
+# would, but with $tmp/tty as its terminal, one that takes UTF-8.  ttp
+# only calls main when it is run, not when it is sourced, so this
+# sources it and calls main.
 # shellcheck disable=SC2016
-ttp_main='source "$1"; ttydev=$2; shift 2; main "$@"'
+ttp_main='source "$1"; ttydev=$2; utf8_terminal=1; shift 2; main "$@"'
 ttp_cmd() {
     "$BASH" -c "$ttp_main" ttp "$ttp" "$tmp/tty" "$@"
 }
@@ -833,14 +946,42 @@ rm -f "$tmp/config/ttp/changed.gpg"
 # shellcheck disable=SC2059
 printf '\303\015\004\007\003\002\241\242\243\244\245\246\247\250\140\311\057\065\370\324\134\045\003\043\352\223\251\151\305\101\024\050\053\101\017\111\255\222\040\116\014\160\011\304\251\024\300\235\015\010\202\156\377\203\350\142\327\336\366\152\241\243\002\156' \
     > "$tmp/config/ttp/nocheck.gpg"
-check "AES file with no integrity check: not a legacy key" old "$(key_kind "$tmp/config/ttp/nocheck.gpg")"
+check "AES file with no integrity check: not a legacy key" unchecked "$(key_kind "$tmp/config/ttp/nocheck.gpg")"
 run -x nocheck
 check "AES file with no integrity check: exit status" 1 "$rc"
 check_contains "AES file with no integrity check: message" "ttp: couldn't decrypt nocheck's key" "$out"
-case "$out" in
+check_contains "AES file with no integrity check: says why, and what can be done" \
+    "ttp: $tmp/config/ttp/nocheck.gpg has no integrity check, so ttp won't use it; if you trust the file, 'gpg --ignore-mdc-error -d' shows the key in it, for 'ttp -c' to save again" "$out"
+# (The temporary directory's name may have digits in it.)
+case "${out//"$tmp"/}" in
     *[0-9][0-9][0-9][0-9][0-9][0-9]*) fail "AES file with no integrity check: printed a code" "$out" ;;
 esac
+# -r and -R can't upgrade it, so -l doesn't say to.
+"$BASH" "$ttp" -l > /dev/null 2> "$tmp/stderr"
+check "AES file with no integrity check: -l doesn't say to upgrade it" "" "$(cat "$tmp/stderr")"
+# The file is always the same, so this passphrase is always wrong for it.
+runt 'wrong-passphrase\n' -x nocheck
+check_contains "AES file with no integrity check, wrong passphrase: says that" \
+    "that passphrase doesn't open nocheck's key" "$out"
+check "AES file with no integrity check, wrong passphrase: and no more" no \
+    "$(printf '%s\n' "$out" | grep -q 'integrity check' && echo yes || echo no)"
 rm -f "$tmp/config/ttp/nocheck.gpg"
+
+# Nor is a file legacy that names an old cipher but has an integrity
+# check; gpg has written those since 2.2.8.  This one, CAST5 under the
+# test passphrase, had a bit changed after it was saved, in the last
+# character of the key.  Taken for a legacy key, it would be decrypted
+# with the failure of its check passed over, and give codes.
+# shellcheck disable=SC2059
+printf '\214\015\004\003\003\002\242\217\175\210\334\256\174\372\140\322\112\001\375\313\057\030\246\024\120\335\170\310\120\176\063\264\330\353\304\255\336\353\137\322\103\014\354\012\264\307\071\076\263\031\233\213\045\351\044\147\127\376\373\017\106\245\155\274\375\232\373\007\032\004\103\176\167\145\030\210\210\344\115\040\263\161\150\015\163\250\302\330\103\326\324' \
+    > "$tmp/config/ttp/cast5.gpg"
+check "changed file with an old cipher and an integrity check: not a legacy key" old \
+    "$(key_kind "$tmp/config/ttp/cast5.gpg")"
+run -x cast5
+check "changed file with an old cipher and an integrity check: exit status" 1 "$rc"
+check_contains "changed file with an old cipher and an integrity check: gpg's reason" \
+    "encrypted message has been manipulated" "$out"
+rm -f "$tmp/config/ttp/cast5.gpg"
 
 # A file that isn't a key at all: the passphrase is not what's wrong.
 echo "not a key" > "$tmp/config/ttp/junk.gpg"
@@ -931,7 +1072,19 @@ check "-xr with such a passphrase: and no longer as gpg read it" "" \
     "$(gopens "$tmp/config/ttp/tabbed.gpg" "tab here")"
 runt 'tab here\n' -x tabbed
 check "after that, what gpg read no longer opens it" 1 "$rc"
+# What was typed still does: the form that opens a key is the one used.
+runt 'tab\there\n' -x tabbed
+check "after that, the passphrase as typed opens it" 0 "$rc"
 rm -f "$tmp/config/ttp/tabbed.gpg" "$tmp/config/ttp/accent.gpg"
+# The same for a key that ttp saved, under a passphrase with a byte that
+# old gpg dropped.
+mkdir -p "$tmp/forms"
+printf 'Stra\303\237e\nStra\303\237e\n' > "$tmp/answers"
+(keydir=$tmp/forms ttydev=$tmp/answers gpgcmd=$real_gpg main -xc sharp > /dev/null 2>&1 <<< "$key")
+out=$(keydir=$tmp/forms ttydev=$tmp/answers gpgcmd=$real_gpg main -x sharp 2>&1)
+check "a key saved under a passphrase with other forms opens with it" 0 "$?"
+check "a key saved under a passphrase with other forms: saved as typed" "$key" \
+    "$(gopens "$tmp/forms/sharp.gpg" $'Stra\303\237e')"
 
 # A mistake with the passphrase gets two more tries.
 mkdir -p "$tmp/retry"
@@ -941,6 +1094,13 @@ check "-xc, a first key, passphrases differ once: exit status" 0 "$?"
 check_contains "-xc, a first key, passphrases differ once: says so" "the passphrases don't match" "$out"
 check "-xc, a first key, passphrases differ once: the pair that matched is used" "$key" \
     "$(gopens "$tmp/retry/first.gpg" three)"
+mkdir -p "$tmp/retry2"
+printf '%s\n' "" four four > "$tmp/answers"
+out=$(keydir=$tmp/retry2 ttydev=$tmp/answers gpgcmd=$real_gpg main -xc first 2>&1 <<< "$key")
+check "-xc, a first key, an empty passphrase once: exit status" 0 "$?"
+check_contains "-xc, a first key, an empty passphrase once: says so" "the passphrase can't be empty" "$out"
+check "-xc, a first key, an empty passphrase once: the next pair is used" "$key" \
+    "$(gopens "$tmp/retry2/first.gpg" four)"
 printf '%s\n' wrong1 wrong2 three > "$tmp/answers"
 out=$(keydir=$tmp/retry ttydev=$tmp/answers gpgcmd=$real_gpg main -xc second 2>&1 <<< "$key")
 check "-xc, wrong passphrase twice: exit status" 0 "$?"
@@ -1094,6 +1254,44 @@ check "-xR, file that isn't a key: left alone" "not a key" "$(cat "$tmp/rkeys/k7
 check "-xR, file that isn't a key: the others are done" "$key" "$(opens k5 pass-newer)"
 rm -f "$tmp/rkeys/k7.gpg"
 
+# Names are shown without their control characters by -R and -c too.
+# The key here is the legacy one, a file that is always the same, so the
+# passphrases tried on it are always wrong for it.
+mkdir -p "$tmp/rnames"
+echo "not a key" > "$tmp/rnames/"$'evil\033[2J.gpg'
+legacy_key "$tmp/rnames/"$'tab\tbed.gpg'
+touch -t 200001010000 "$tmp/rnames/"$'tab\tbed.gpg'
+printf '%s\n' pass-a pass-b pass-b pass-c > "$tmp/answers"
+out=$(keydir=$tmp/rnames ttydev=$tmp/answers gpgcmd=$real_gpg main -xR 2>&1)
+check_contains "-xR, names with control characters: a file that isn't a key" \
+    "couldn't decrypt evil?[2J's key; leaving it as it is" "$out"
+check_contains "-xR, names with control characters: asking for a passphrase" \
+    "Passphrase for tab?bed (none so far open it; leave empty to skip it): " "$out"
+check_contains "-xR, names with control characters: a wrong passphrase" \
+    "that passphrase doesn't open tab?bed's key either" "$out"
+check_contains "-xR, names with control characters: the summary" \
+    "these keys were left as they were: evil?[2J, tab?bed" "$out"
+shown=$out
+# The file that isn't a key is the newest, so the one a new key's
+# passphrase is checked against: that can't be done, which is said once,
+# and is not a wrong passphrase to try again.
+printf '%s\n' test-passphrase test-passphrase test-passphrase > "$tmp/answers"
+out=$(keydir=$tmp/rnames ttydev=$tmp/answers gpgcmd=$real_gpg main -xc new 2>&1 <<< "$key")
+check "-xc when the newest key can't be read: exit status" 1 "$?"
+check_contains "-xc when the newest key can't be read: message" \
+    "couldn't decrypt evil?[2J's key, your newest, to check the passphrase" "$out"
+check "-xc when the newest key can't be read: asks once" 1 "$(printf '%s\n' "$out" | grep -c 'Passphrase: ')"
+shown+=$out
+rm -f "$tmp/rnames/"$'evil\033[2J.gpg'
+printf '%s\n' pass-a pass-b pass-c > "$tmp/answers"
+out=$(keydir=$tmp/rnames ttydev=$tmp/answers gpgcmd=$real_gpg main -xc new 2>&1 <<< "$key")
+check_contains "-xc with the wrong passphrase: the newest key's name is shown without control characters" \
+    "it doesn't open tab?bed's key" "$out"
+shown+=$out
+case "$shown" in
+    *$'\033'*|*$'\t'*) fail "-xR and -xc, names with control characters: one reached the terminal" "$shown" ;;
+esac
+
 # With no terminal to ask on, ttp says so, and does nothing.
 for mode in -x -xv -xr -xR -xC -xc; do
     case $mode in
@@ -1106,6 +1304,14 @@ for mode in -x -xv -xr -xR -xC -xc; do
     check "$mode without a terminal: message" "$prog: there is no terminal to ask for the passphrase on" "$out"
 done
 check "-xc without a terminal: no file" no "$(test -e "$tmp/rkeys/k9.gpg" && echo yes || echo no)"
+# In POSIX mode, which POSIXLY_CORRECT in the environment turns on, a
+# redirection that fails can end the shell before it says anything.
+# (Before 5.1, bash in that mode can't read ttp at all.)
+if ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1))); then
+    out=$(POSIXLY_CORRECT=1 "$BASH" -c "$ttp_main" ttp "$ttp" "$tmp/no-such-terminal" -x demo 2>&1)
+    check "in POSIX mode, without a terminal: exit status" 1 "$?"
+    check "in POSIX mode, without a terminal: message" "ttp: there is no terminal to ask for the passphrase on" "$out"
+fi
 out=$(keydir=$tmp/no-such-dir/ttp ttydev=$tmp/no-such-terminal gpgcmd=$real_gpg main -xc k9 2>&1 <<< "$key")
 check "-xc without a terminal: no key directory is made" no "$(test -e "$tmp/no-such-dir" && echo yes || echo no)"
 
@@ -1208,6 +1414,81 @@ done
 check "invalid names: no files written" "demo.gpg" "$(cd "$tmp/config/ttp" && echo *)"
 check "invalid names: nothing outside the key directory" no \
     "$(test -e "$tmp/config/escape.gpg" && echo yes || echo no)"
+
+# A new name can't have a control character in it, but ttp 1.2 let them
+# in: from a file with Windows line endings it saved "github" with a
+# carriage return after it, and a QR code's label could put an escape
+# sequence in a name.  Keys with such names still work, and the names
+# are shown with "?" for what would act on the terminal.
+cr_name=$'git\rhub'
+esc_name=$'evil\033[2J'
+cp "$tmp/config/ttp/demo.gpg" "$tmp/config/ttp/$cr_name.gpg"
+echo "not a key" > "$tmp/config/ttp/$esc_name.gpg"
+run -x "$cr_name"
+check "key named with a control character: gives a code" "0 6" "$rc ${#out}"
+run -xv "$cr_name"
+check "key named with a control character: -xv" "otpauth://totp/git%0Dhub?secret=$key&issuer=git%0Dhub" "$out"
+runt 'test-passphrase\n' -xr "$cr_name"
+check "key named with a control character: -xr" "0 Re-encrypted git?hub's key." \
+    "$rc $(printf '%s\n' "$out" | tail -n 1)"
+shown=$out
+run -x "$esc_name"
+check_contains "key named with a control character: shown without it" "ttp: couldn't decrypt evil?[2J's key" "$out"
+shown+=$out
+run -xc "$cr_name" <<< "$key"
+check "key named with a control character: -xc: exit status" 1 "$rc"
+check_contains "key named with a control character: -xc says it is there" "git?hub.gpg exists already" "$out"
+shown+=$out
+run -xc $'new\rname' <<< "$key"
+check "new name with a control character: exit status" 1 "$rc"
+check_contains "new name with a control character: message" "invalid service name: 'new?name'" "$out"
+shown+=$out
+run -x $'no\033key'
+check "name with a control character and no key: exit status" 1 "$rc"
+check_contains "name with a control character and no key: message" "invalid service name: 'no?key'" "$out"
+shown+=$out
+run -x 'no such key'
+check_contains "name with no key: message" "ttp: no key for no such key (run 'ttp -l' to list them)" "$out"
+# -l gives a program the names as they are, as ls does; what it says
+# about them on stderr is for a person to read.
+check "-l, not to a terminal: the names as they are" "demo"$'\n'"$esc_name"$'\n'"$cr_name" \
+    "$("$BASH" "$ttp" -l 2> /dev/null)"
+mv "$tmp/config/ttp/$cr_name.gpg" "$tmp/cr.gpg"
+legacy_key "$tmp/config/ttp/$cr_name.gpg"
+out=$("$BASH" "$ttp" -l 2>&1 > /dev/null)
+check_contains "-l: an old key's name is shown without its control characters" ": git?hub" "$out"
+shown+=$out
+run -x "$cr_name"
+check_contains "old key named with a control character: the advice shows the name without it" \
+    "git?hub's key uses older encryption; run 'ttp -r git?hub' to upgrade it" "$out"
+shown+=$out
+# (The legacy key is a file that is always the same, so this passphrase
+# is always wrong for it.)
+runt 'wrong-passphrase\n' -x "$cr_name"
+check_contains "key named with a control character, wrong passphrase: shown without it" \
+    "that passphrase doesn't open git?hub's key" "$out"
+shown+=$out
+run --completion $'fi\033sh'
+check_contains "--completion with a control character: shown without it" "no completion for 'fi?sh'" "$out"
+shown+=$out
+case "$shown" in
+    *$'\033'*|*$'\r'*) fail "key named with a control character: one reached the terminal" "$shown" ;;
+esac
+rm -f "$tmp/config/ttp/$cr_name.gpg" "$tmp/config/ttp/$esc_name.gpg"
+# Only the rule about control characters gives way to a key that is
+# there: these names are refused though files answer to them.
+cp "$tmp/config/ttp/demo.gpg" "$tmp/config/ttp/.hidden.gpg"
+cp "$tmp/config/ttp/demo.gpg" "$tmp/config/outside.gpg"
+for name in .hidden ../outside; do
+    run -x "$name"
+    check_contains "a key file under a name that isn't allowed ($name): refused" "invalid service name" "$out"
+done
+rm -f "$tmp/config/ttp/.hidden.gpg" "$tmp/config/outside.gpg"
+# On a terminal that doesn't take UTF-8, a name is shown without the
+# bytes that are control characters there.
+out=$(utf8_terminal='' keydir=$tmp/config/ttp ttydev=$tmp/tty main -x $'caf\303\251\2332J' 2>&1)
+check_contains "a name on a terminal that doesn't take UTF-8: shown without its control bytes" \
+    $'no key for caf\303\251?2J' "$out"
 
 runt 'test-passphrase\n' -xc "my bank" <<< "$key"
 check "-xc name with a space: exit status" 0 "$rc"
@@ -1321,6 +1602,7 @@ ckeys() {
 : > "$tmp/screen"
 cimport -xC < /dev/null
 check "-xC with nothing pasted: exit status" 1 "$rc"
+check_contains "-xC with nothing pasted: asks for URIs" "Paste otpauth-migration:// or otpauth:// URIs" "$out"
 check_contains "-xC with nothing pasted: message" "no keys found" "$out"
 cimport -xC <<< "not a URI"
 check "-xC with no URIs pasted: exit status" 1 "$rc"
@@ -1395,27 +1677,31 @@ check "-C: key files are private" "-rw-------" "$(ls -l "$tmp/ckeys/bob.gpg" | c
 check "-C: passphrase never on gpg's command line" no \
     "$(grep -q 'pass-' "$tmp/gpg-args" && echo yes || echo no)"
 
-# Pasted URIs: an export, a plain otpauth:// URI and an invalid one,
-# ending at an empty line.
+# URIs piped in: an export, a plain otpauth:// URI and an invalid one,
+# then, after an empty line, one more.  All of a pipe or a file is read:
+# only for lines typed at a terminal is an empty one the end.
 rm -f "$tmp/ckeys"/*.gpg
 : > "$tmp/screen"
-cimport -xC "" n "" pass-imp pass-imp \
+cimport -xC "" n "" "" pass-imp pass-imp \
     < <(printf '%s\n%s\n%s\n\n%s\n' "$export_two" "otpauth://totp/GitHub:me?secret=$key&issuer=GitHub" \
         "otpauth://totp/Bad:x?secret=NOT!VALID" "otpauth://totp/After:blank?secret=$key")
-check "-xC pasted: exit status" 0 "$rc"
-check_contains "-xC pasted: asks for URIs" "Paste otpauth-migration:// or otpauth:// URIs" "$out"
-check_contains "-xC pasted: summary" "Imported example, github." "$out"
-check_contains "-xC pasted: skips an invalid key" "skipping Bad:x" "$out"
-check "-xC pasted: stops at the empty line" "example.gpg github.gpg" "$(ckeys)"
-check "-xC pasted: the plain URI's key" "otpauth://totp/GitHub:me?secret=$key&issuer=GitHub" "$(ckey github)"
+check "-xC piped: exit status" 0 "$rc"
+check "-xC piped: doesn't ask for URIs to be pasted" no \
+    "$(printf '%s\n' "$out" | grep -q 'Paste ' && echo yes || echo no)"
+check_contains "-xC piped: summary" "Imported example, github, after." "$out"
+check_contains "-xC piped: skips an invalid key" "skipping Bad:x" "$out"
+check "-xC piped: reads past an empty line" "after.gpg example.gpg github.gpg" "$(ckeys)"
+check "-xC piped: the plain URI's key" "otpauth://totp/GitHub:me?secret=$key&issuer=GitHub" "$(ckey github)"
 
 github_me="otpauth://totp/GitHub:me?secret=$key&issuer=GitHub"
 bank_me="otpauth://totp/Bank:me?secret=$key&issuer=Bank"
 
-# Lines as they come from a Windows file through a pipe: blanks and
-# carriage returns around them, and no newline after the last.
+# A file from Windows: a byte-order mark at the start, blanks and
+# carriage returns around the lines, an empty line among them, and no
+# newline after the last.
 rm -f "$tmp/ckeys"/*.gpg
-cimport -xC "" "" pass-imp pass-imp < <(printf ' %s\r\n%s\r\n\t%s ' "$github_me" "$key" "$bank_me")
+printf '\357\273\277 %s\r\n\r\n%s\r\n\t%s ' "$github_me" "$key" "$bank_me" > "$tmp/windows.txt"
+cimport -xC "" "" pass-imp pass-imp < "$tmp/windows.txt"
 check "-xC from a Windows file with no last newline: exit status" 0 "$rc"
 check_contains "-xC from a Windows file with no last newline: summary" "Imported github, bank." "$out"
 check_contains "-xC: says when it ignores a line" \
@@ -1449,6 +1735,48 @@ check "-C with a damaged export on screen: no files" "" "$(ckeys)"
 
 cimport -xC n <<< "$export_part1"
 check_contains "-xC with one part of an export: says so" "this is part 1 of an export in 3 parts" "$out"
+printf 'QR-Code:%s\n' "$export_part1" > "$tmp/screen"
+cimport -C n < /dev/null
+check_contains "-C with one part of an export on screen: says so" "this is part 1 of an export in 3 parts" "$out"
+: > "$tmp/screen"
+
+# An export that was cut just after its first key reads as a smaller
+# one, but for its missing end.
+rm -f "$tmp/ckeys"/*.gpg
+cimport -xC "" pass-imp pass-imp <<< "${export_two_raw:0:111}"
+check "-xC with an export cut just after a key: exit status" 1 "$rc"
+check_contains "-xC with an export cut just after a key: message" \
+    "bad Google Authenticator export: its end is missing" "$out"
+check "-xC with an export cut just after a key: no files" "" "$(ckeys)"
+
+# With nothing on screen and nothing piped in, -C asks for URIs.
+cimport -C < /dev/null
+check_contains "-C with nothing on screen: asks for URIs" "Paste otpauth-migration:// or otpauth:// URIs" "$out"
+
+# What is piped in is what is imported, whatever is on the screen: here,
+# another key with the same label.
+rm -f "$tmp/ckeys"/*.gpg
+printf 'QR-Code:%s\n' "otpauth://totp/GitHub:me?secret=MZXW6YTBOI&issuer=GitHub" > "$tmp/screen"
+cimport -C "" pass-imp pass-imp < <(printf '%s\n' "$github_me")
+check "-C with a key piped in and another on screen: exit status" 0 "$rc"
+check "-C with a key piped in and another on screen: imports the one piped in" "$github_me" "$(ckey github)"
+rm -f "$tmp/ckeys"/*.gpg
+printf '%s\n' "$bank_me" > "$tmp/uris.txt"
+cimport -C "" pass-imp pass-imp < "$tmp/uris.txt"
+check "-C with a file for input and a key on screen: imports the file's" "bank.gpg" "$(ckeys)"
+# An export on screen that can't be read doesn't stop it either.
+rm -f "$tmp/ckeys"/*.gpg
+printf 'QR-Code:%s\n' "${export_two_raw:0:120}" > "$tmp/screen"
+cimport -C "" pass-imp pass-imp < "$tmp/uris.txt"
+check "-C with a file for input and a damaged export on screen: exit status" 0 "$rc"
+: > "$tmp/screen"
+
+# Blanks around an answer are not part of it.
+rm -f "$tmp/ckeys"/*.gpg
+cimport -xC 'y ' ' n' $'\t work ' pass-imp pass-imp \
+    < <(printf '%s\n' "$github_me" "$bank_me" "otpauth://totp/Job:me?secret=$key&issuer=Job")
+check_contains "-xC: an answer with blanks around it: summary" "Imported github, work." "$out"
+check "-xC: an answer with blanks around it: files" "github.gpg work.gpg" "$(ckeys)"
 
 # A label can't act on the terminal, or put control characters in a
 # name; nor can a name that is typed.
@@ -1463,6 +1791,39 @@ case "$out" in
     *$'\033'*|*$'\r'*|*$'\302\233'*) fail "-xC, label with control characters: some reached the terminal" ;;
 esac
 check "-xC, label with control characters: none in the name" "evil-2j-corp-31m.gpg" "$(ckeys)"
+# The same for the label of a key that is skipped.
+cimport -xC <<< "otpauth://totp/Evil%1B%5B2J:x?secret=NOT!VALID"
+check_contains "-xC, skipped key's label: shown without control characters" "skipping Evil?[2J:x" "$out"
+case "$out" in
+    *$'\033'*) fail "-xC, skipped key's label: an escape reached the terminal" ;;
+esac
+# A label that is too long for a name gives a short one.
+rm -f "$tmp/ckeys"/*.gpg
+cimport -xC "" pass-imp pass-imp <<< "otpauth://totp/$long$long$long?secret=$key"
+check "-xC, a label too long for a file's name: exit status" 0 "$rc"
+check "-xC, a label too long for a file's name: a short name" "${long:0:64}.gpg" "$(ckeys)"
+# On a terminal that doesn't take UTF-8, the bytes that are control
+# characters there are not shown, in a label or in the name suggested;
+# the name itself keeps its UTF-8.
+rm -f "$tmp/ckeys"/*.gpg
+latin_uri="otpauth://totp/Stra%C3%9Fe%9B2J:x?secret=$key"
+# Two keys with that label: the first under the name suggested, which
+# is then typed for the second, and refused.  gpg fails to encrypt.
+printf '%s\n' "" $'stra\303\237e\2332j' n pass-imp pass-imp > "$tmp/answers"
+touch "$tmp/noenc"
+out=$(utf8_terminal='' keydir=$tmp/ckeys ttydev=$tmp/answers gpgcmd=$tmp/countbin/gpg main -xC 2>&1 \
+    < <(printf '%s\n' "$latin_uri" "$latin_uri"))
+rm -f "$tmp/noenc"
+check_contains "-xC on a terminal that doesn't take UTF-8: the label and the name as shown" \
+    $'Import Stra\303?e?2J:x as stra\303?e?2j? (Y/n/other name)' "$out"
+check_contains "-xC on a terminal that doesn't take UTF-8: a name that is taken" \
+    $'there\'s already a key called stra\303?e?2j' "$out"
+check_contains "-xC on a terminal that doesn't take UTF-8: a key that couldn't be saved" \
+    $'couldn\'t import: stra\303?e?2j' "$out"
+printf '%s\n' "" pass-imp pass-imp > "$tmp/answers"
+out=$(utf8_terminal='' keydir=$tmp/ckeys ttydev=$tmp/answers gpgcmd=$real_gpg main -xC 2>&1 <<< "$latin_uri")
+check_contains "-xC on a terminal that doesn't take UTF-8: the summary" $'Imported stra\303?e?2j.' "$out"
+check "-xC on a terminal that doesn't take UTF-8: the name itself" $'stra\303\237e\2332j.gpg' "$(ckeys)"
 
 # Two names in one import can't differ only in case: on a Mac they
 # would, as a rule, be one file.
@@ -1558,9 +1919,15 @@ clip DISPLAY=:0
 check "X11: message" "Sending code to X clipboard" "$out"
 check "X11: xclip uses the Ctrl-V clipboard" "xclip -selection clipboard -i" "${clip%%$'\n'*}"
 
+# A real xclip would take over once the stand-in is removed, and be run
+# on whatever display there is, so only try xsel when none is installed.
 rm "$tmp/clipbin/xclip"
-clip DISPLAY=:0
-check "X11 without xclip: xsel uses the Ctrl-V clipboard" "xsel --clipboard --input" "${clip%%$'\n'*}"
+if ! command -v xclip > /dev/null; then
+    clip DISPLAY=:0
+    check "X11 without xclip: xsel uses the Ctrl-V clipboard" "xsel --clipboard --input" "${clip%%$'\n'*}"
+else
+    echo "  (xclip is installed; skipping the xsel test)"
+fi
 
 # A clipboard tool that fails: ttp says so, as the code is then nowhere.
 cat > "$tmp/clipbin/xclip" <<'EOF'
@@ -1573,6 +1940,11 @@ clip DISPLAY=:0
 check "clipboard tool that fails: exit status" 1 "$rc"
 check_contains "clipboard tool that fails: message" \
     "ttp: xclip couldn't copy the code; 'ttp -x demo' prints it instead" "$out"
+cp "$tmp/config/ttp/demo.gpg" "$tmp/config/ttp/"$'git\rhub.gpg'
+out=$(env PATH="$tmp/clipbin:$PATH" DISPLAY=:0 "$BASH" -c "$ttp_main" ttp "$ttp" "$tmp/tty" $'git\rhub' 2>&1)
+check_contains "clipboard tool that fails, key named with a control character: shown without it" \
+    "'ttp -x git?hub' prints it instead" "$out"
+rm -f "$tmp/config/ttp/"$'git\rhub.gpg'
 # xclip and wl-copy leave a process running to hold the clipboard.  It
 # must not keep ttp's output open, or whatever reads that would wait.
 cat > "$tmp/clipbin/xclip" <<EOF
@@ -1707,10 +2079,12 @@ mkdir -p "$tmp/syncbin"
 cat > "$tmp/syncbin/sync" <<EOF
 #!/bin/sh
 echo "\$*" >> "$tmp/sync-args"
+test -e "\$1" && ! test -e "$tmp/config/ttp/synced.gpg" && echo "before it has the key's name" >> "$tmp/sync-args"
 EOF
 chmod +x "$tmp/syncbin/sync"
 PATH="$tmp/syncbin:$PATH" runt 'test-passphrase\n' -xc synced <<< "$key"
-check "-xc: flushes the new key file" "$tmp/config/ttp/.synced.gpg.new" "$(cat "$tmp/sync-args")"
+check "-xc: flushes the new key file" "$tmp/config/ttp/.synced.gpg.new"$'\n'"before it has the key's name" \
+    "$(cat "$tmp/sync-args")"
 printf '#!/bin/sh\nexit 1\n' > "$tmp/syncbin/sync"
 PATH="$tmp/syncbin:$PATH" runt 'test-passphrase\n' -xc unsynced <<< "$key"
 check "-xc when sync fails: the key is saved all the same" "0 yes" \
@@ -1760,7 +2134,7 @@ check "environment: the runs worked" "one.gpg three.gpg two.gpg" "$(cd "$tmp/env
 check "environment: gpg, qrencode and xclip all ran" yes \
     "$(test "$(grep -c '^PATH=' "$tmp/env-seen")" -gt 12 && echo yes || echo no)"
 check "environment: no passphrase, key or URI in it" 0 \
-    "$(grep -c -e env-passphrase -e "$key" -e otpauth "$tmp/env-seen")"
+    "$(grep -c -e env-passphrase -e "$key" -e otpauth:// "$tmp/env-seen")"
 check "environment: no code in it" 0 "$(grep -c '^code=[0-9]' "$tmp/env-seen")"
 
 # An empty XDG_CONFIG_HOME means ~/.config, as an unset one does.
@@ -1777,9 +2151,12 @@ check "-l lists a name that looks like an option of echo" "-n"$'\n'"github" \
 # ttp works in bytes, whatever the locale.  In a UTF-8 locale, bash 5.2
 # gives back stray memory for a label like this one, which is not valid
 # UTF-8, when it takes the label out of the URI.
+# In such a locale bash takes the two bytes of a UTF-8 character for one
+# character, which tells whether the system has the locale.
 utf8=
 for locale in C.UTF-8 en_US.UTF-8; do
-    if test "$(LC_ALL=$locale locale charmap 2> /dev/null)" = UTF-8; then
+    # shellcheck disable=SC2016
+    if test "$(LC_ALL=$locale "$BASH" -c 's=$1; echo ${#s}' sh $'\303\244' 2> /dev/null)" = 1; then
         utf8=$locale
         break
     fi
@@ -1824,9 +2201,194 @@ noagent 'pw\npw2\npw2\n' -xR
 noagent 'pw2\n' -x two
 check "runs with a GnuPG home of their own: the last one worked" 0 "$?"
 noagent '' -l
+# An agent would have made its socket here.  Where gpg can't say where
+# that is, or the path is too long for a socket, so that no agent could
+# start whatever ttp did, there is nothing to learn.
 agent_socket=$(GNUPGHOME=$tmp/noagent/gnupg gpgconf --list-dirs agent-socket 2> /dev/null)
-check "ttp never starts gpg-agent" no \
-    "$(test -n "$agent_socket" && test -e "$agent_socket" && echo yes || echo no)"
+if test -n "$agent_socket" && test ${#agent_socket} -lt 100; then
+    check "ttp never starts gpg-agent" no "$(test -e "$agent_socket" && echo yes || echo no)"
+else
+    echo "  (can't tell where gpg-agent's socket would be; skipping the check that none is started)"
+fi
+
+# What gpg says when it fails is how ttp tells a wrong passphrase from a
+# file that can't be read, and gpg 2.2 says some of it differently from
+# the gpg these tests run.  This stand-in answers as gpg 2.2 does: to an
+# empty passphrase, to a wrong one for a key file that gpg 2.3 or later
+# saved in its newer form ("ocb-wrong" here), and when it has no way to
+# decrypt a file at all ("no-way").  It also records the locale it is
+# given when it decrypts.
+mkdir -p "$tmp/gpg22bin" "$tmp/gpg22"
+cat > "$tmp/gpg22bin/gpg" <<EOF
+#!/bin/sh
+case " \$* " in
+    *" -d "*)
+        echo "\${LC_ALL-unset}" >> "$tmp/gpg-locale"
+        IFS= read -r passphrase
+        case "\$passphrase" in
+            '')
+                echo "gpg: gcry_kdf_derive failed: Invalid data" >&2
+                echo "gpg: decryption failed: No secret key" >&2
+                exit 2
+                ;;
+            ocb-wrong)
+                echo "gpg: decryption of the symmetrically encrypted session key failed: Checksum error" >&2
+                echo "gpg: decryption failed: No secret key" >&2
+                exit 2
+                ;;
+            no-way)
+                echo "gpg: decryption failed: No secret key" >&2
+                exit 2
+                ;;
+        esac
+        printf '%s\n' "\$passphrase" | "$real_gpg" "\$@"
+        exit
+        ;;
+esac
+exec "$real_gpg" "\$@"
+EOF
+chmod +x "$tmp/gpg22bin/gpg"
+# gpg22 ANSWERS ARGS...: run ttp with that gpg and the keys in
+# $tmp/gpg22, typing ANSWERS (with \n escapes), setting $out and $rc.
+gpg22() {
+    printf '%b' "$1" > "$tmp/answers"
+    shift
+    out=$(keydir=$tmp/gpg22 ttydev=$tmp/answers gpgcmd=$tmp/gpg22bin/gpg main "$@" 2>&1)
+    rc=$?
+}
+gpg22 'pw\npw\n' -xc one <<< "$key"
+# An empty passphrase, from Enter pressed too soon, is a wrong one: the
+# next try is given, and -R goes on to ask about each key.
+gpg22 '\npw\n' -xc two <<< "$key"
+check "gpg 2.2, an empty passphrase then the right one: exit status" 0 "$rc"
+check "gpg 2.2, an empty passphrase then the right one: called wrong once" 1 \
+    "$(printf '%s\n' "$out" | grep -c "that isn't your keys' passphrase")"
+gpg22 '\n' -x one
+check "gpg 2.2, an empty passphrase: called a wrong passphrase" "$prog: that passphrase doesn't open one's key" \
+    "$(printf '%s\n' "$out" | quiet)"
+gpg22 '\nnew\nnew\npw\npw\n' -xR
+check "gpg 2.2, -xR with no current passphrase given: asks for each key's" "0 Re-encrypted 2 of 2 keys." \
+    "$rc $(printf '%s\n' "$out" | tail -n 1)"
+gpg22 'ocb-wrong\n' -x one
+check "gpg 2.2, a wrong passphrase for a key in gpg's newer form: called that" \
+    "$prog: that passphrase doesn't open one's key" "$(printf '%s\n' "$out" | quiet)"
+# Any other "decryption failed" is not a wrong passphrase.
+gpg22 'no-way\n' -x one
+check "gpg can't decrypt a file at all: exit status" 1 "$rc"
+check "gpg can't decrypt a file at all: gpg's reason, and not the passphrase" \
+    "gpg: decryption failed: No secret key"$'\n'"$prog: couldn't decrypt one's key" "$(printf '%s\n' "$out" | quiet)"
+# gpg's messages are in the user's language unless it is told otherwise,
+# and ttp's own choice of locale only reaches gpg when LC_ALL was in the
+# environment to begin with.  Here it isn't.
+: > "$tmp/gpg-locale"
+printf 'new\n' > "$tmp/answers"
+# shellcheck disable=SC2016
+out=$(unset LC_ALL; LANG=C "$BASH" -c 'source "$1"; keydir=$2 ttydev=$3 gpgcmd=$4; main -x one' \
+    ttp "$ttp" "$tmp/gpg22" "$tmp/answers" "$tmp/gpg22bin/gpg" 2>&1)
+check "gpg is run in the C locale to decrypt: the run worked" 0 "$?"
+check "gpg is run in the C locale to decrypt" C "$(cat "$tmp/gpg-locale")"
+
+# A shell option in the environment doesn't change what ttp's patterns
+# match: with this one, -c would be taken for -C.  (BASHOPTS came with
+# bash 4.1.)
+out=$(BASHOPTS=nocasematch "$BASH" -c "$ttp_main" ttp "$ttp" "$tmp/tty" -xc cased 2>&1 <<< "$key")
+check "with nocasematch in the environment, -xc is still -xc" "0 yes" \
+    "$? $(test -f "$tmp/config/ttp/cased.gpg" && echo yes || echo no)"
+rm -f "$tmp/config/ttp/cased.gpg"
+
+# A prompt that is stopped by a signal leaves the terminal as it was: the
+# exit handler hands stty the state that was saved before the prompt.
+# The terminal here is a FIFO, so that ttp waits at the prompt, and stty
+# a stand-in that records what it is asked.
+mkdir -p "$tmp/sttybin"
+cat > "$tmp/sttybin/stty" <<EOF
+#!/bin/sh
+echo "\$*" >> "$tmp/stty-args"
+if test "\$1" = -g; then
+    echo saved-state
+fi
+EOF
+chmod +x "$tmp/sttybin/stty"
+if mkfifo "$tmp/fifo" 2> /dev/null; then
+    : > "$tmp/stty-args"
+    # Held open, so that ttp can open it without a writer to wait for.
+    exec 9<> "$tmp/fifo"
+    PATH="$tmp/sttybin:$PATH" "$BASH" -c "$ttp_main" ttp "$ttp" "$tmp/fifo" -x demo > /dev/null 2>&1 &
+    pid=$!
+    # Wait for ttp to save the state, then a moment more for it to be
+    # reading the passphrase.
+    for ((i = 0; i < 100; i++)); do
+        grep -q -e -g "$tmp/stty-args" && break
+        sleep 0.1 2> /dev/null || sleep 1
+    done
+    sleep 1
+    kill -TERM "$pid" 2> /dev/null
+    wait "$pid" 2> /dev/null
+    check "a prompt stopped by a signal: killed by it" 143 "$?"
+    exec 9>&-
+    check "a prompt stopped by a signal: the terminal is put back as it was" "-g"$'\n'"saved-state" \
+        "$(cat "$tmp/stty-args")"
+else
+    echo "  (can't make a FIFO; skipping the test of an interrupted prompt)"
+fi
+
+# On a real terminal, which python3 can give these tests: test/terminal.py
+# runs a command on one and types at its prompts.
+if command -v python3 > /dev/null; then
+    echo "Testing ttp on a terminal"
+    # on_terminal ARGS...: run test/terminal.py with ARGS, setting $out.
+    on_terminal() {
+        out=$(python3 "$PWD/test/terminal.py" "$@" 2>&1)
+    }
+    # The passphrase is asked for on the terminal, wherever stderr goes,
+    # and is not shown as it is typed.
+    # shellcheck disable=SC2016
+    on_terminal -s 'Passphrase: ' test-passphrase -- "$BASH" -c '"$BASH" "$1" -x demo 2> /dev/null' sh "$ttp"
+    check_contains "on a terminal, stderr elsewhere: the prompt is shown" "Passphrase: " "$out"
+    check "on a terminal: the passphrase is not shown" no \
+        "$(printf '%s\n' "$out" | grep -q test-passphrase && echo yes || echo no)"
+    check "on a terminal: the code is printed, after a new line" 1 "$(printf '%s\n' "$out" | grep -c '^[0-9]\{6\}$')"
+    check_contains "on a terminal: exit status" "[exit 0]" "$out"
+
+    # Control-C at the prompt ends ttp, and what is typed next shows
+    # again.  The shell that runs ttp here catches the signal, to go on
+    # and ask the terminal whether it echoes: "-echo" is listed when not.
+    # shellcheck disable=SC2016
+    on_terminal -s 'Passphrase: ' '^C' -- sh -c \
+        'trap : INT; "$1" "$2" -x demo; echo "status $?"; stty -a | tr " ;" "\n\n" | grep -c -x -e -echo; :' \
+        sh "$BASH" "$ttp"
+    check_contains "Control-C at the passphrase prompt: ends ttp" "status 130" "$out"
+    check "Control-C at the passphrase prompt: the terminal echoes again" 0 "$(printf '%s\n' "$out" | grep -x '[01]')"
+
+    # A key typed at -C's prompt ends at an empty line, and the question
+    # about it is asked, and answered, on the terminal.
+    on_terminal -t 'then an empty line:' "$github_me" -t 'issuer=GitHub' '' -t '(Y/n/other name) ' n \
+        -- "$BASH" "$ttp" -xC
+    check_contains "-xC typed at a terminal: an empty line ends the URIs" "Import GitHub:me as github? (Y/n/other name) " "$out"
+    check_contains "-xC typed at a terminal: the answer is read" "Nothing to import." "$out"
+    check_contains "-xC typed at a terminal: exit status" "[exit 0]" "$out"
+
+    # With the URIs piped in, the questions still go to the terminal,
+    # also when stderr doesn't.
+    # shellcheck disable=SC2016
+    on_terminal -t '(Y/n/other name) ' n -- "$BASH" -c 'printf "%s\n" "$2" | "$BASH" "$1" -xC 2> /dev/null' \
+        sh "$ttp" "$github_me"
+    check_contains "-xC piped, on a terminal: the question is asked there" "Import GitHub:me as github? (Y/n/other name) " "$out"
+    check "-xC piped, on a terminal: no URIs are asked for" no \
+        "$(printf '%s\n' "$out" | grep -q 'Paste ' && echo yes || echo no)"
+    check_contains "-xC piped, on a terminal: the answer is read" "Nothing to import." "$out"
+
+    # -l gives a terminal names that can't act on it.
+    mkdir -p "$tmp/lsdir/ttp"
+    : > "$tmp/lsdir/ttp/"$'evil\033[2J.gpg'
+    on_terminal -- env XDG_CONFIG_HOME="$tmp/lsdir" "$BASH" "$ttp" -l
+    check_contains "-l to a terminal: a name is shown without its control characters" "evil?[2J" "$out"
+    case "$out" in
+        *$'\033'*) fail "-l to a terminal: an escape reached it" ;;
+    esac
+else
+    echo "  (python3 not found; skipping the tests on a terminal)"
+fi
 
 ########################################################################
 # Tab completion, for service names in a key directory of its own.
