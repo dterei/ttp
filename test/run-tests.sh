@@ -1061,6 +1061,23 @@ esac
 # -r and -R can't upgrade it, so -l doesn't say to.
 "$BASH" "$ttp" -l > /dev/null 2> "$tmp/stderr"
 check "AES file with no integrity check: -l doesn't say to upgrade it" "" "$(cat "$tmp/stderr")"
+# Nor does it become a legacy key by having a second passphrase packet,
+# one that names an old cipher, put in after its own: gpg goes by the
+# first, and with the check waived would decrypt it.
+{
+    dd if="$tmp/config/ttp/nocheck.gpg" bs=1 count=15 2> /dev/null
+    # shellcheck disable=SC2059
+    printf '\303\015\004\003\003\002\021\022\023\024\025\026\027\030\140'
+    dd if="$tmp/config/ttp/nocheck.gpg" bs=1 skip=15 2> /dev/null
+} > "$tmp/config/ttp/decoy.gpg"
+check "AES file with no integrity check and a second packet naming an old cipher: gpg would decrypt it" "$key" \
+    "$(printf 'test-passphrase\n' | "$real_gpg" --batch --pinentry-mode loopback -q --passphrase-fd 0 \
+        --ignore-mdc-error -d "$tmp/config/ttp/decoy.gpg" 2> /dev/null)"
+check_kind "AES file with no integrity check and a second packet naming an old cipher: not a legacy key" \
+    unchecked "$tmp/config/ttp/decoy.gpg"
+run -x decoy
+check "AES file with no integrity check and a second packet naming an old cipher: exit status" 1 "$rc"
+rm -f "$tmp/config/ttp/decoy.gpg"
 # The file is always the same, so this passphrase is always wrong for it.
 runt 'wrong-passphrase\n' -x nocheck
 check_contains "AES file with no integrity check, wrong passphrase: says that" \

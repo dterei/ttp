@@ -987,7 +987,7 @@ gk() {
 # file with no integrity check, which ttp doesn't open.  Prints nothing
 # for a file that isn't encrypted with a passphrase.
 key_kind() {
-    local packets line tag tags=' '
+    local packets line tag tags=' ' first nl=$'\n'
     packets=$("$gpgcmd" --batch --list-only --list-packets "$1" 2> /dev/null < /dev/null)
     case "$packets" in
         *":symkey enc packet:"*) ;;
@@ -1008,13 +1008,17 @@ key_kind() {
     # CAST5 and Blowfish, numbers 1 to 4).  Asking for one of them too
     # means a file that was saved with a check can't be turned into one
     # that seems never to have had it: a key file names its cipher, and
-    # naming another makes it undecryptable.  Nor does adding a packet 9
-    # to a file make it one: it has its packet 18 still.
+    # naming another makes it undecryptable.  The cipher that counts is
+    # the one in the first passphrase packet, which is the one gpg goes
+    # by: a second packet that names an old cipher changes nothing.
+    # Nor does adding a packet 9 to a file make it a legacy key: it has
+    # its packet 18 still.
     case "$tags" in
         *" 18 "*) ;;
         *" 9 "*)
-            case "$packets" in
-                *":symkey enc packet:"*"cipher "[1234]","*) echo legacy ;;
+            first=${packets#*":symkey enc packet:"}
+            case "${first%%"$nl"*}" in
+                *"cipher "[1234]","*) echo legacy ;;
                 *) echo unchecked ;;
             esac
             return
