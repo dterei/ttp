@@ -19,29 +19,50 @@
 #   Just put it somewhere on your path (e.g., $HOME/bin/ttp).
 #
 # Requirements:
-#   bash, gnupg (plus mkdir, mv, and date on bash < 5)
+#   bash, gnupg 2.1 or later (plus mkdir, mv, rm, and date on bash < 5)
 #
 # Optional dependencies (see README.md for details):
 #   wl-copy - to send login codes to the Wayland clipboard instead of stdout
 #   xclip, xsel - to send login codes to the X clipboard instead of stdout
 #   pbcopy - to send login codes to the OSX clipboard instead of stdout
-#   zbar - to parse QR codes from screen with -c option
+#   zbar - to parse QR codes from screen with the -c and -C options
 #   qrencode - to display QR codes with -v option
 #   imagemagick, xv or xloadimage - to show -v QR codes in an X11 window
-#   gsettings - to warn if GNOME caches gpg passphrases indefinitely
+#   sync - to make sure a new key file is on disk before it is used
+#   stty - to turn the terminal's echo back on if a prompt is interrupted
 
 # Tip: To move keys from Google Authenticator, use its "Transfer
 # accounts" > "Export accounts" option, then run "ttp -C" with the
 # export QR code on screen, or paste its otpauth-migration:// URI.
 
 
+# Work in bytes, whatever the locale.  Labels and names arrive from QR
+# codes and pasted URIs, and bash's handling of multibyte text goes
+# wrong on bytes that aren't valid in the locale's encoding.  Nothing
+# ttp runs needs the locale.
+LC_ALL=C
+
+# A local variable is exported when the environment has a variable of
+# the same name, and these hold passphrases, keys and codes, which must
+# not reach the environment of gpg and the other programs ttp runs.
+unset pass newpass first form forms passes secret seed key code uri uris \
+    found line pasted scanned answer query param data field bytes acc out \
+    err s p
+
 # The release workflow replaces "dev" with the release's version.
 version=dev
 prog=${0##*/}
-keydir="${XDG_CONFIG_HOME-${HOME}/.config}/ttp"
+# An empty XDG_CONFIG_HOME means the default too.
+keydir="${XDG_CONFIG_HOME:-${HOME}/.config}/ttp"
 gpgcmd="gpg"
-# Where gk reads answers from; the tests point it at a file.
+# Where prompts are answered from; the tests point it at a file.
 ttydev=/dev/tty
+# The exit handler removes the key file being written, and puts the
+# terminal back in this state, if ttp is interrupted.
+tmpfile=
+tty_state=
+# Every byte from 1 to 255, in order, once string_bytes has run.
+byte_chars=
 gpgoptions=(--pinentry-mode loopback -q)
 # Encrypt keys with AES-256, and derive the key from the passphrase with
 # SHA-512 iterated as many times as gpg allows, so a stolen key file is
@@ -60,7 +81,7 @@ usage() {
     echo "       $prog -l               # list services setup" >&2
     echo "       $prog --version        # print ttp's version" >&2
     echo "       $prog --completion bash|zsh  # print a shell completion script" >&2
-    echo "(The -x* flags disable use of X11 and Wayland even when they are available.)" >&2
+    echo "(The -x* flags disable use of the clipboard, X11 and Wayland even when they are available.)" >&2
     exit 1
 }
 
@@ -278,7 +299,7 @@ totp() {
     local ws=$' \t' line secret query param digits=6 period=30 algorithm=SHA1
     local have_secret='' now i p acc=0 bits=0 hash
     if ! IFS= read -r line && test -z "$line"; then
-        # If gpg or something fails on input.  But allow null key with \n.
+        # No input at all: whatever was to supply the key failed.
         echo "$prog: aborted" >&2
         return 1
     fi
@@ -313,26 +334,27 @@ totp() {
     esac
 
     # These are checked as strings before any arithmetic, because bash
-    # arithmetic would evaluate expressions hidden in them.
+    # arithmetic would evaluate expressions hidden in them.  The digits
+    # are listed, as a range such as 0-9 can hold more in some locales.
     case "$algorithm" in
         SHA1|sha1) hash=sha1 ;;
         SHA256|sha256) hash=sha256 ;;
         SHA512|sha512) hash=sha512 ;;
         *)
-            echo "$prog: unsupported algorithm: $algorithm (SHA1, SHA256 and SHA512 are supported)" >&2
+            echo "$prog: unsupported algorithm: $(printable "$algorithm") (SHA1, SHA256 and SHA512 are supported)" >&2
             return 1
             ;;
     esac
     case "$digits" in
-        [1-9]|10) ;;
+        [123456789]|10) ;;
         *)
-            echo "$prog: unsupported number of digits: $digits" >&2
+            echo "$prog: unsupported number of digits: $(printable "$digits")" >&2
             return 1
             ;;
     esac
     case "$period" in
-        ''|0*|*[!0-9]*|??????????*)
-            echo "$prog: unsupported period: $period" >&2
+        ''|0*|*[!0123456789]*|??????????*)
+            echo "$prog: unsupported period: $(printable "$period")" >&2
             return 1
             ;;
     esac
@@ -342,7 +364,14 @@ totp() {
     while test "${secret%=}" != "$secret"; do
         secret=${secret%=}
     done
+    # An empty key would give codes that anyone can work out.
     case $(( ${#secret} & 7 )) in
+        0)
+            if test -z "$secret"; then
+                echo "$prog: bad key" >&2
+                return 1
+            fi
+            ;;
         1|3|6)
             echo "$prog: bad key" >&2
             return 1
@@ -363,7 +392,21 @@ totp() {
         fi
     done
 
-    now=${1:-${EPOCHSECONDS:-$(date +%s)}}
+    # Before bash 5, EPOCHSECONDS is a variable like any other, and one
+    # in the environment would be taken for the time.
+    if test -n "${1-}"; then
+        now=$1
+    elif ((BASH_VERSINFO[0] >= 5)) && test -n "${EPOCHSECONDS-}"; then
+        now=$EPOCHSECONDS
+    else
+        now=$(date +%s)
+    fi
+    case "$now" in
+        ''|*[!0123456789]*)
+            echo "$prog: can't read the clock" >&2
+            return 1
+            ;;
+    esac
     hmac_msg=()
     for ((i = 56; i >= 0; i -= 8)); do
         hmac_msg+=($(( now / period >> i & 255 )))
@@ -396,7 +439,7 @@ base32_encode() {
     if ((bits > 0)); then
         out+=${alphabet:$(( acc << (5 - bits) & 31 )):1}
     fi
-    echo "$out"
+    printf '%s\n' "$out"
 }
 
 # Print bytes $@ percent-encoded for use in a URI, keeping letters,
@@ -415,7 +458,27 @@ uri_encode() {
             out+=$c
         fi
     done
-    echo "$out"
+    # Not echo, which would take an $out such as "-n" for an option.
+    printf '%s\n' "$out"
+}
+
+# Set the array bytes to the bytes of string $1.  byte_chars holds every
+# byte from 1 to 255 in order, so the part of it before a byte is as long
+# as the byte's value, less one.
+string_bytes() {
+    local i c p
+    if test -z "$byte_chars"; then
+        for ((i = 1; i < 256; i++)); do
+            # shellcheck disable=SC2059
+            printf -v c "\\$(( i >> 6 ))$(( i >> 3 & 7 ))$(( i & 7 ))"
+            byte_chars+=$c
+        done
+    fi
+    bytes=()
+    for ((i = 0; i < ${#1}; i++)); do
+        p=${byte_chars%%"${1:i:1}"*}
+        bytes+=($(( ${#p} + 1 )))
+    done
 }
 
 # Protobuf helpers for migration_uris.  They read the array pb from
@@ -439,12 +502,19 @@ pb_varint() {
     return 1
 }
 
+# Read a length into v, failing unless that many bytes are left.  A
+# varint can be negative, and a negative length would move pos back.
+pb_length() {
+    pb_varint || return 1
+    ((v >= 0 && v <= end - pos))
+}
+
 # Skip a field of wire type $1.
 pb_skip() {
     case $1 in
         0) pb_varint || return 1 ;;
         1) pos=$(( pos + 8 )) ;;
-        2) pb_varint || return 1; pos=$(( pos + v )) ;;
+        2) pb_length || return 1; pos=$(( pos + v )) ;;
         5) pos=$(( pos + 4 )) ;;
         *) return 1 ;;
     esac
@@ -453,24 +523,21 @@ pb_skip() {
 
 # Read a length-delimited field's bytes into the array field.
 pb_bytes() {
-    pb_varint || return 1
-    if ((v > end - pos)); then
-        return 1
-    fi
+    pb_length || return 1
     field=("${pb[@]:pos:v}")
     pos=$(( pos + v ))
 }
 
-# Print one otpauth://totp/ URI for the OtpParameters message that ends
-# at $1, starting at pos.
+# Add to out one otpauth://totp/ URI, and a newline, for the
+# OtpParameters message that ends at $1, starting at pos.
 migration_account() {
     local end=$1 key v type=0 algorithm=0 digits=0 label issuer uri
-    local -a field secret name issuer_bytes
+    local -a field seed name issuer_bytes
     while ((pos < end)); do
         pb_varint || return 1
         key=$v
         case $key in
-            10) pb_bytes || return 1; secret=("${field[@]}") ;;
+            10) pb_bytes || return 1; seed=("${field[@]}") ;;
             18) pb_bytes || return 1; name=("${field[@]}") ;;
             26) pb_bytes || return 1; issuer_bytes=("${field[@]}") ;;
             32) pb_varint || return 1; algorithm=$v ;;
@@ -492,7 +559,7 @@ migration_account() {
             *) label="$issuer:$label" ;;
         esac
     fi
-    uri="otpauth://totp/$label?secret=$(base32_encode "${secret[@]}")"
+    uri="otpauth://totp/$label?secret=$(base32_encode "${seed[@]}")"
     if test -n "$issuer"; then
         uri+="&issuer=$issuer"
     fi
@@ -506,15 +573,19 @@ migration_account() {
     if test "$digits" = 2; then
         uri+="&digits=8"
     fi
-    echo "$uri"
+    out+="$uri"$'\n'
 }
 
 # Print an otpauth://totp/ URI for each TOTP key in a Google
 # Authenticator export, otpauth-migration://offline?data=..., where data
-# is a base64 MigrationPayload protobuf.
+# is a base64 MigrationPayload protobuf.  Nothing is printed unless the
+# whole export can be read, so one that was cut short isn't taken for a
+# smaller one.  If export_parts is set, also say on stderr when the
+# export is one of several parts.
 migration_uris() {
     local b64=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/
-    local query param data='' i c p acc=0 bits=0 pos=0 end v key
+    local query param data='' i c p acc=0 bits=0 pos=0 end v key out=''
+    local parts=0 part=0
     local -a pb
     query=${1#*'?'}
     while test -n "$query"; do
@@ -556,7 +627,9 @@ migration_uris() {
         fi
     done
 
-    # MigrationPayload: field 1 holds each key's OtpParameters.
+    # MigrationPayload: field 1 holds each key's OtpParameters, and
+    # fields 3 and 4 say how many QR codes the export was split into
+    # and which of them this is, counting from 0.
     end=${#pb[@]}
     while ((pos < end)); do
         if ! pb_varint; then
@@ -564,30 +637,70 @@ migration_uris() {
             return 1
         fi
         key=$v
-        if test "$key" = 10; then
-            if ! pb_varint || ((v > end - pos)) \
-                    || ! migration_account $(( pos + v )); then
-                echo "$prog: bad Google Authenticator export" >&2
-                return 1
-            fi
-        elif ! pb_skip $(( key & 7 )); then
-            echo "$prog: bad Google Authenticator export" >&2
-            return 1
-        fi
+        case $key in
+            10)
+                if ! pb_length || ! migration_account $(( pos + v )); then
+                    echo "$prog: bad Google Authenticator export" >&2
+                    return 1
+                fi
+                ;;
+            24|32)
+                if ! pb_varint; then
+                    echo "$prog: bad Google Authenticator export" >&2
+                    return 1
+                fi
+                if test "$key" = 24; then
+                    parts=$v
+                else
+                    part=$v
+                fi
+                ;;
+            *)
+                if ! pb_skip $(( key & 7 )); then
+                    echo "$prog: bad Google Authenticator export" >&2
+                    return 1
+                fi
+                ;;
+        esac
     done
+    if test -n "${export_parts-}" && ((parts > 1)); then
+        echo "$prog: this is part $(( part + 1 )) of an export in $parts parts: import the other parts too" >&2
+    fi
+    printf '%s' "$out"
 }
 
 # Turn zbarimg output ("QR-Code:" lines) or pasted URIs into one
 # otpauth://totp/ URI per line, expanding Google Authenticator exports.
+# Fails, after doing the other lines, if an export can't be read.
 qr_uris() {
-    local line
-    while IFS= read -r line; do
+    local line cr=$'\r' rc=0
+    while IFS= read -r line || test -n "$line"; do
+        line=${line%"$cr"}
         line=${line#QR-Code:}
         case "$line" in
-            otpauth://totp/*) echo "$line" ;;
-            otpauth-migration://*) migration_uris "$line" ;;
+            otpauth://totp/*) printf '%s\n' "$line" ;;
+            otpauth-migration://*) migration_uris "$line" || rc=1 ;;
         esac
     done
+    return $rc
+}
+
+# Print $1 with "?" for anything in it that could act on the terminal or
+# change the order text is shown in: control characters, and in UTF-8
+# the C1 controls (U+0080 to U+009F), the line and paragraph separators
+# and the direction overrides (U+2028 to U+202E), and the direction
+# isolates (U+2066 to U+2069).  It is for text from a QR code or a URI,
+# which is not ttp's to trust.
+printable() {
+    local s=$1 c2=$'\302' e280=$'\342\200' e281=$'\342\201'
+    local c1=$'\200\201\202\203\204\205\206\207\210\211\212\213\214\215\216\217'
+    local sep=$'\250\251\252\253\254\255\256' iso=$'\246\247\250\251'
+    c1+=$'\220\221\222\223\224\225\226\227\230\231\232\233\234\235\236\237'
+    s=${s//[[:cntrl:]]/?}
+    s=${s//"$c2"[$c1]/?}
+    s=${s//"$e280"[$sep]/?}
+    s=${s//"$e281"[$iso]/?}
+    printf '%s\n' "$s"
 }
 
 # Print URI-encoded string $1 decoded.  Backslashes are doubled first,
@@ -633,13 +746,15 @@ uri_names() {
 }
 
 # Print $1 made into a service name that's easy to type: lowercase, with
-# runs of spaces and ASCII punctuation other than ._@+- as one dash, and
-# no dash or dot at the start or dash at the end.
+# runs of spaces, ASCII punctuation other than ._@+- and whatever
+# printable replaces as one dash, and no dash or dot at the start or
+# dash at the end.
 name_from() {
     local upper=ABCDEFGHIJKLMNOPQRSTUVWXYZ lower=abcdefghijklmnopqrstuvwxyz
-    local punct=$' \t!"#$%&\'()*,/:;<=>?[\\]^`{|}~' out='' c p i
-    for ((i = 0; i < ${#1}; i++)); do
-        c=${1:i:1}
+    local punct=$' \t!"#$%&\'()*,/:;<=>?[\\]^`{|}~' out='' c p i s
+    s=$(printable "$1")
+    for ((i = 0; i < ${#s}; i++)); do
+        c=${s:i:1}
         case "$upper" in
             *"$c"*) p=${upper%%"$c"*}; c=${lower:${#p}:1} ;;
         esac
@@ -658,26 +773,33 @@ name_from() {
             *) break ;;
         esac
     done
-    echo "$out"
+    printf '%s\n' "$out"
 }
 
-# Succeed if $1 can be a service name.  Names become file names, and -l
-# doesn't list hidden files.
+# Succeed if $1 can be a service name.  Names become file names, -l
+# doesn't list hidden files, and a control character in a name would
+# act on the terminal wherever the name is shown.
 valid_name() {
     case "$1" in
-        ''|-*|.*|*/*) return 1 ;;
+        ''|-*|.*|*/*|*[[:cntrl:]]*) return 1 ;;
     esac
 }
 
 # Succeed if service name $1 has a key, or is in $names, the names an
-# import has chosen so far.
+# import has chosen so far.  Those are compared without regard to case,
+# since on macOS, as a rule, "GitHub" and "github" are the same file.
 name_taken() {
-    local n
+    local n taken=1
     test -e "$keydir/$1.gpg" && return 0
+    shopt -s nocasematch
     for n in "${names[@]}"; do
-        test "$n" = "$1" && return 0
+        if [[ $n == "$1" ]]; then
+            taken=0
+            break
+        fi
     done
-    return 1
+    shopt -u nocasematch
+    return $taken
 }
 
 # Print a free service name for the key whose issuer and account are in
@@ -706,34 +828,61 @@ suggest_name() {
 
 # Pick one of the URIs on stdin, asking which to use.  Stdin is a pipe
 # and stdout is captured, so ask on stderr and read the answers from fd
-# 3, which the caller opens on the terminal.
+# 3, which the caller opens on the terminal.  The end of the answers
+# picks none.
 gk() {
-    local uri account ans
+    local uri label issuer account ans
     while IFS= read -r uri; do
-        account=${uri#otpauth://totp/}
-        account=${account%%\?*}
-        echo -n "Use $account? (y) " >&2
-        read -r ans <&3
-        if test x"$ans" = x -o y = "$ans" -o yes = "$ans"; then
-            echo "$uri"
-            return
-        fi
+        test -n "$uri" || continue
+        uri_names "$uri"
+        printf 'Use %s? (y) ' "$(printable "$label")" >&2
+        read -r ans <&3 || test -n "$ans" || return 1
+        case "$ans" in
+            ''|[yY]|[yY][eE][sS])
+                printf '%s\n' "$uri"
+                return 0
+                ;;
+        esac
     done
 }
 
-# Succeed if key file $1 is passphrase-encrypted with weaker settings
-# than gpgencrypt asks for.  gpg shows the settings without decrypting.
-key_is_old() {
+# Print how key file $1 is encrypted, which gpg shows without decrypting
+# it or asking for anything: "current" for the settings in gpgencrypt,
+# "old" for weaker ones, and "legacy" for a file with no integrity check
+# at all, as gpg before 2.1 wrote by default.  Prints nothing for a file
+# that isn't encrypted with a passphrase.
+key_kind() {
     local packets
-    packets=$("$gpgcmd" --batch --pinentry-mode cancel --list-packets "$1" 2> /dev/null < /dev/null)
+    packets=$("$gpgcmd" --batch --list-only --list-packets "$1" 2> /dev/null < /dev/null)
     case "$packets" in
         *":symkey enc packet:"*) ;;
-        *) return 1 ;;
+        *) return ;;
+    esac
+    # Old gpg left the check out only with its old ciphers (IDEA, 3DES,
+    # CAST5 and Blowfish, numbers 1 to 4).  Asking for one of them too
+    # means a file that was saved with a check can't be turned into one
+    # that seems never to have had it: a key file names its cipher, and
+    # naming another makes it undecryptable.
+    case "$packets" in
+        *"mdc_method:"*) ;;
+        *":symkey enc packet:"*"cipher "[1234]","*":encrypted data packet:"*)
+            echo legacy
+            return
+            ;;
     esac
     case "$packets" in
-        *"cipher 9,"*"hash 10"*"count 65011712"*) return 1 ;;
+        *"cipher 9,"*"hash 10"*"count 65011712"*) echo current ;;
+        *) echo old ;;
     esac
-    return 0
+}
+
+# Succeed if key file $1 is passphrase-encrypted with weaker settings
+# than gpgencrypt asks for.
+key_is_old() {
+    case $(key_kind "$1") in
+        old|legacy) return 0 ;;
+    esac
+    return 1
 }
 
 # Exit with an error unless a key is stored for service $1.
@@ -744,13 +893,33 @@ need_key() {
     fi
 }
 
+# Exit with an error unless there is a terminal to ask on.
+need_tty() {
+    if ! { : < "$ttydev"; } 2> /dev/null; then
+        echo "$prog: there is no terminal to ask for the passphrase on" >&2
+        exit 1
+    fi
+}
+
+# Runs when ttp exits, however that happens.
+on_exit() {
+    test -z "$tmpfile" || rm -f "$tmpfile"
+    test -z "$tty_state" || stty "$tty_state" 2> /dev/null < "$ttydev"
+}
+
 # Ask for a passphrase with prompt $1 on stderr, and read it from fd 3
-# without echoing it.  The result goes in $pass.
+# without echoing it.  The result goes in $pass.  ttp reads passphrases
+# itself and hands them to gpg, so that gpg never asks gpg-agent for
+# one: the agent can keep a passphrase and answer with it later.
 ask_pass() {
     local rc
-    echo -n "$1" >&2
+    printf '%s' "$1" >&2
+    # For the exit handler: bash before 4.4 leaves the terminal not
+    # echoing if a signal ends it here.
+    tty_state=$(stty -g 2> /dev/null <&3)
     IFS= read -rs pass <&3
     rc=$?
+    tty_state=
     echo >&2
     return $rc
 }
@@ -758,41 +927,127 @@ ask_pass() {
 # Ask for the passphrase to encrypt new keys with, into $pass, reading
 # it from fd 3.  So that all keys share one passphrase, when there are
 # keys already it must open the newest (after "ttp -R", that is all of
-# them); otherwise it's asked for twice, to catch typos.
+# them); otherwise it's asked for twice, to catch typos.  A mistake gets
+# two more tries, as the answers given before this one would be lost.
 ask_new_pass() {
-    local f newest='' first
+    local f newest='' first tries=3
     for f in "$keydir"/*.gpg; do
         if test -f "$f" && { test -z "$newest" || test "$f" -nt "$newest"; }; then
             newest=$f
         fi
     done
-    if test -n "$newest"; then
-        ask_pass "Passphrase: " || exit 1
-        if ! decrypt_with "$newest" "$pass" > /dev/null; then
-            f=${newest##*/}
-            echo "$prog: that isn't your keys' passphrase: it doesn't open ${f%.gpg}'s key ('$prog -R' can give all your keys one passphrase)" >&2
-            exit 1
+    f=${newest##*/}
+    f=${f%.gpg}
+    while ((tries > 0)); do
+        tries=$((tries - 1))
+        if test -n "$newest"; then
+            ask_pass "Passphrase: " || exit 1
+            decrypt_with "$newest" "$pass" > /dev/null
+            case $? in
+                0) return 0 ;;
+                1) echo "$prog: that isn't your keys' passphrase: it doesn't open $f's key ('$prog -R' can give all your keys one passphrase)" >&2 ;;
+                *)
+                    echo "$prog: couldn't decrypt $f's key, your newest, to check the passphrase" >&2
+                    exit 1
+                    ;;
+            esac
+        else
+            ask_pass "New passphrase: " || exit 1
+            first=$pass
+            if test -z "$first"; then
+                echo "$prog: the passphrase can't be empty" >&2
+                continue
+            fi
+            ask_pass "Repeat passphrase: " || exit 1
+            test "$pass" != "$first" || return 0
+            echo "$prog: the passphrases don't match" >&2
         fi
-        return
+    done
+    exit 1
+}
+
+# Set the array forms to passphrase $1 as it was typed, followed by what
+# gpg's own prompt would have made of it, where that differs.  Until
+# version 1.2, gpg read the passphrase when a key was saved, and its
+# prompt takes a tab for a space and drops other control characters;
+# before gpg 2.3 it also dropped bytes 0x80 to 0x9f on systems, macOS
+# among them, that count those as control characters, which removes
+# part of many non-ASCII characters.  Keys saved that way still open.
+pass_forms() {
+    local p=$1 tab=$'\t'
+    local high=$'\200\201\202\203\204\205\206\207\210\211\212\213\214\215\216\217'
+    high+=$'\220\221\222\223\224\225\226\227\230\231\232\233\234\235\236\237'
+    forms=("$p")
+    p=${p//"$tab"/ }
+    p=${p//[[:cntrl:]]/}
+    if test -n "$p" && test "$p" != "$1"; then
+        forms+=("$p")
     fi
-    ask_pass "New passphrase: " || exit 1
-    first=$pass
-    if test -z "$first"; then
-        echo "$prog: the passphrase can't be empty" >&2
-        exit 1
-    fi
-    ask_pass "Repeat passphrase: " || exit 1
-    if test "$pass" != "$first"; then
-        echo "$prog: the passphrases don't match" >&2
-        exit 1
+    if test "${p//[$high]/}" != "$p"; then
+        p=${p//[$high]/}
+        test -z "$p" || forms+=("$p")
     fi
 }
 
-# Print the key in key file $1, decrypted with passphrase $2.  printf is
-# a builtin, so the passphrase never appears in a command line.
+# Print the key in key file $1, decrypted with passphrase $2, using the
+# gpg options in decrypt_opts.  Returns 1 if the passphrase is wrong,
+# and 2, after showing what gpg said, if gpg fails for any other reason.
+# printf is a builtin, so the passphrase never appears in a command
+# line.  gpg runs in the C locale so that its messages can be told apart.
+decrypt_once() {
+    local err
+    {
+        # fd 5 takes the key past the capture of gpg's messages.
+        err=$(printf '%s\n' "$2" | LC_ALL=C "$gpgcmd" "${decrypt_opts[@]}" -d "$1" 2>&1 >&5)
+    } 5>&1 && return 0
+    case "$err" in
+        *"decryption failed: Bad session key"*) return 1 ;;
+    esac
+    test -z "$err" || printf '%s\n' "$err" >&2
+    return 2
+}
+
+# Print the key in key file $1, decrypted with passphrase $2 in each of
+# its forms.  Returns what decrypt_once does.  Nothing is printed unless
+# gpg succeeds: it writes what it has decrypted before it reports that a
+# file was damaged or changed, and that must not be taken for a key.
 decrypt_with() {
-    printf '%s\n' "$2" \
-        | "$gpgcmd" "${gpgoptions[@]}" --batch --passphrase-fd 0 -d "$1" 2> /dev/null
+    local form out rc=1
+    local -a decrypt_opts forms
+    decrypt_opts=("${gpgoptions[@]}" --batch --passphrase-fd 0)
+    # gpg refuses a file that has no integrity check unless told to go
+    # on.  Only tell it to for a legacy key, which never had one: for
+    # any other key the option would let a failed check pass.
+    if test "$(key_kind "$1")" = legacy; then
+        decrypt_opts+=(--ignore-mdc-error)
+    fi
+    pass_forms "$2"
+    for form in "${forms[@]}"; do
+        out=$(decrypt_once "$1" "$form")
+        rc=$?
+        test $rc -eq 1 || break
+    done
+    test $rc -ne 0 || printf '%s\n' "$out"
+    return $rc
+}
+
+# Ask for the passphrase, into $pass, and decrypt service $1's key with
+# it, into $secret; or say what went wrong and exit.
+open_key() {
+    need_tty
+    { ask_pass "Passphrase: " || exit 1; } 3< "$ttydev" || exit 1
+    secret=$(decrypt_with "$keydir/$1.gpg" "$pass")
+    case $? in
+        0) ;;
+        1)
+            echo "$prog: that passphrase doesn't open $1's key" >&2
+            exit 1
+            ;;
+        *)
+            echo "$prog: couldn't decrypt $1's key" >&2
+            exit 1
+            ;;
+    esac
 }
 
 # Encrypt the key on stdin into key file $1, with passphrase $2 and the
@@ -801,17 +1056,21 @@ decrypt_with() {
 # ".", so the temporary file can't clash with another key.
 encrypt_to() {
     local newfile="${1%/*}/.${1##*/}.new"
-    # shellcheck disable=SC2064
-    trap "rm -f $(printf '%q' "$newfile")" EXIT
+    tmpfile=$newfile
     rm -f "$newfile"
     if "$gpgcmd" "${gpgoptions[@]}" "${gpgencrypt[@]}" --batch \
-            --passphrase-fd 4 -c -o "$newfile" 4< <(printf '%s\n' "$2") \
-            && mv -f "$newfile" "$1"; then
-        trap - EXIT
-        return 0
+            --passphrase-fd 4 -c -o "$newfile" 4< <(printf '%s\n' "$2"); then
+        # Have the new file on disk before it takes the key's name, or a
+        # power cut soon after could leave an empty key file.  A sync
+        # that doesn't take a file name writes everything out.
+        { sync "$newfile" || sync; } > /dev/null 2>&1
+        if mv -f "$newfile" "$1"; then
+            tmpfile=
+            return 0
+        fi
     fi
     rm -f "$newfile"
-    trap - EXIT
+    tmpfile=
     return 1
 }
 
@@ -833,7 +1092,7 @@ try_first() {
 # about keys none of them open.  A key that can't be re-encrypted is
 # left as it is, and named at the end.
 reencrypt_all() {
-    local f name secret pass newpass opened count=0 skipped=
+    local f name secret pass newpass rc count=0 skipped=
     local -a files passes
     files=()
     for f in "$keydir"/*.gpg; do
@@ -843,6 +1102,7 @@ reencrypt_all() {
         echo "$prog: there are no keys to re-encrypt" >&2
         exit 1
     fi
+    need_tty
     umask 077
     {
         ask_pass "Current passphrase: " || exit 1
@@ -864,23 +1124,24 @@ reencrypt_all() {
         for f in "${files[@]}"; do
             name=${f##*/}
             name=${name%.gpg}
-            opened=
+            # rc is 0 once the key is open, 1 while no passphrase has
+            # opened it, and 2 if gpg can't read it whatever is typed.
+            rc=1
             for pass in "${passes[@]}"; do
-                if secret=$(decrypt_with "$f" "$pass"); then
-                    opened=yes
-                    break
-                fi
+                secret=$(decrypt_with "$f" "$pass")
+                rc=$?
+                test $rc -eq 1 || break
             done
-            while test -z "$opened"; do
-                ask_pass "Passphrase for $name (none so far open it; leave empty to skip it): " || exit 1
-                test -z "$pass" && break
-                if secret=$(decrypt_with "$f" "$pass"); then
-                    opened=yes
-                else
-                    echo "$prog: that passphrase doesn't open $name's key either" >&2
-                fi
+            while test $rc -eq 1; do
+                # The end of the answers skips the key, as an empty one does.
+                ask_pass "Passphrase for $name (none so far open it; leave empty to skip it): " || pass=
+                test -n "$pass" || break
+                secret=$(decrypt_with "$f" "$pass")
+                rc=$?
+                test $rc -ne 1 || echo "$prog: that passphrase doesn't open $name's key either" >&2
             done
-            if test -z "$opened"; then
+            if test $rc -ne 0; then
+                test $rc -eq 1 || echo "$prog: couldn't decrypt $name's key; leaving it as it is" >&2
                 skipped+="${skipped:+, }$name"
                 continue
             fi
@@ -898,7 +1159,9 @@ reencrypt_all() {
                 skipped+="${skipped:+, }$name"
             fi
         done
-    } 3< "$ttydev"
+        # The block fails only if the terminal can't be opened.
+        true
+    } 3< "$ttydev" || exit 1
     echo "Re-encrypted $count of ${#files[@]} keys."
     if test -n "$skipped"; then
         echo "$prog: these keys were left as they were: $skipped" >&2
@@ -909,46 +1172,74 @@ reencrypt_all() {
 # Import every key in the QR codes on screen, or in pasted URIs, such as
 # a Google Authenticator export's.  Asks whether to keep each key and
 # what to call it, then encrypts them all with the keys' passphrase.
+# Nothing is imported if an export can't be read, so that a damaged one
+# doesn't pass for a complete import.
 import_all() {
-    local line uri issuer account label name answer pass i imported='' failed=''
+    local line uri issuer account label name answer pass i
+    local scanned='' pasted='' tab=$'\t' cr=$'\r' imported='' failed=''
     local -a found uris names
     found=() uris=() names=()
+    need_tty
     if test -n "$DISPLAY"; then
-        while IFS= read -r uri; do
-            found+=("$uri")
-        done < <(zbarimg x:root 2> /dev/null | qr_uris)
+        if ! scanned=$(zbarimg x:root 2> /dev/null | export_parts=1 qr_uris); then
+            echo "$prog: nothing was imported" >&2
+            exit 1
+        fi
     fi
-    if test ${#found[@]} -eq 0; then
+    if test -z "$scanned"; then
         echo "Paste otpauth-migration:// or otpauth:// URIs, one per line, then an empty line:"
-        while IFS= read -r line && test -n "$line"; do
-            while IFS= read -r uri; do
-                found+=("$uri")
-            done < <(printf '%s\n' "$line" | qr_uris)
+        # The last line may come without a newline, as it does from a pipe.
+        while IFS= read -r line || test -n "$line"; do
+            # Take off blanks, and the carriage return of a Windows line.
+            while :; do
+                case "$line" in
+                    ' '*|"$tab"*|"$cr"*) line=${line#?} ;;
+                    *' '|*"$tab"|*"$cr") line=${line%?} ;;
+                    *) break ;;
+                esac
+            done
+            test -n "$line" || break
+            case "${line#QR-Code:}" in
+                otpauth://totp/*|otpauth-migration://*)
+                    pasted+="$line"$'\n'
+                    ;;
+                *)
+                    echo "$prog: ignoring a line that isn't an otpauth://totp/ or otpauth-migration:// URI" >&2
+                    ;;
+            esac
         done
+        if ! scanned=$(printf '%s' "$pasted" | export_parts=1 qr_uris); then
+            echo "$prog: nothing was imported; if a long line was cut short when pasted, pipe it in instead (on macOS: pbpaste | $prog -C)" >&2
+            exit 1
+        fi
     fi
+    while IFS= read -r uri; do
+        test -z "$uri" || found+=("$uri")
+    done < <(printf '%s\n' "$scanned")
     if test ${#found[@]} -eq 0; then
         echo "$prog: no keys found" >&2
         exit 1
     fi
-    mkdir -p "$keydir" || exit 1
     umask 077
+    mkdir -p "$keydir" || exit 1
     {
         for uri in "${found[@]}"; do
             uri_names "$uri"
             if ! printf '%s\n' "$uri" | totp 0 > /dev/null; then
-                echo "$prog: skipping $label" >&2
+                printf '%s: skipping %s\n' "$prog" "$(printable "$label")" >&2
                 continue
             fi
             name=$(suggest_name)
             while :; do
-                echo -n "Import $label as $name? (Y/n/other name) " >&2
+                printf 'Import %s as %s? (Y/n/other name) ' "$(printable "$label")" "$name" >&2
                 IFS= read -r answer <&3 || exit 1
                 case "$answer" in
-                    ''|y|Y|yes) break ;;
-                    n|N|no) name=; break ;;
+                    ''|[yY]|[yY][eE][sS]) break ;;
+                    [nN]|[nN][oO]) name=; break ;;
                 esac
                 if ! valid_name "$answer"; then
-                    echo "$prog: invalid service name: '$answer' (names can't contain '/', or start with '-' or '.')" >&2
+                    printf "%s: invalid service name: '%s' (names can't contain '/' or control characters, or start with '-' or '.')\n" \
+                        "$prog" "$(printable "$answer")" >&2
                 elif name_taken "$answer"; then
                     echo "$prog: there's already a key called $answer" >&2
                 else
@@ -968,7 +1259,10 @@ import_all() {
         ask_new_pass
     } 3< "$ttydev" || exit 1
     for ((i = 0; i < ${#names[@]}; i++)); do
-        if encrypt_to "$keydir/${names[i]}.gpg" "$pass" < <(printf '%s\n' "${uris[i]}"); then
+        # Look again for a key of this name: an import never replaces
+        # one, and two of its names may turn out to be the same file.
+        if ! test -e "$keydir/${names[i]}.gpg" \
+                && encrypt_to "$keydir/${names[i]}.gpg" "$pass" < <(printf '%s\n' "${uris[i]}"); then
             imported+="${imported:+, }${names[i]}"
         else
             failed+="${failed:+, }${names[i]}"
@@ -1027,7 +1321,7 @@ _ttp() {
         return
     fi
     # Service names, quoted for the command line.
-    dir=${XDG_CONFIG_HOME-$HOME/.config}/ttp
+    dir=${XDG_CONFIG_HOME:-$HOME/.config}/ttp
     for f in "$dir"/*.gpg; do
         test -f "$f" || continue
         w=${f##*/}
@@ -1046,9 +1340,9 @@ EOF
 # zsh completion for ttp.  In ~/.zshrc, after compinit:
 #   source <(ttp --completion zsh)
 _ttp() {
-    local dir=${XDG_CONFIG_HOME-$HOME/.config}/ttp arg=2
+    local dir=${XDG_CONFIG_HOME:-$HOME/.config}/ttp arg=2
     local -a names options
-    names=($dir/*.gpg(N.:t:r))
+    names=($dir/*.gpg(N-.:t:r))
     options=(
         '-c:add a key for a new service'
         '-v:show a service'"'"'s key as a QR code'
@@ -1092,23 +1386,43 @@ EOF
     printf '%s' "$script"
 }
 
+# Copy $code to the clipboard called $1, by piping it to the command in
+# the other arguments.  The command's own output goes nowhere: xclip and
+# wl-copy leave a process behind to hold the clipboard, and that would
+# keep ttp's output open, leaving anything that reads it waiting.
+copy_code() {
+    echo "Sending code to $1 clipboard"
+    shift
+    if ! printf '%s' "$code" | "$@" > /dev/null 2>&1; then
+        echo "$prog: $1 couldn't copy the code; '$prog -x $target' prints it instead" >&2
+        exit 1
+    fi
+}
+
 main() {
-    local mode target code key secret f old name pass
+    local mode target code key secret f old name pass macos='' ws=$' \t' cr=$'\r'
+    local -a bytes
 
     # Never write a core dump, which could hold a key.
     ulimit -c 0 2> /dev/null
+    trap on_exit EXIT
 
+    # macOS has its own clipboard, and X11 programs there can't show a
+    # window or see the screen without an X server of their own.
     if [[ "$OSTYPE" == "darwin"* ]]; then
-        export DISPLAY="<OSX>"
+        macos=1
+        unset DISPLAY
     fi
 
     case "$1" in
         -x)
             shift
             unset DISPLAY WAYLAND_DISPLAY
+            macos=
             ;;
         -x*)
             unset DISPLAY WAYLAND_DISPLAY
+            macos=
             ;;
     esac
     case $# in
@@ -1142,41 +1456,34 @@ main() {
             ;;
         *)
             if ! valid_name "$target"; then
-                echo "$prog: invalid service name: '$target' (names can't be empty, contain '/', or start with '-' or '.')" >&2
+                printf "%s: invalid service name: '%s' (names can't be empty, contain '/' or control characters, or start with '-' or '.')\n" \
+                    "$prog" "$(printable "$target")" >&2
                 exit 1
             fi
             ;;
     esac
-
-    case $(gsettings get org.gnome.crypto.cache gpg-cache-method 2>/dev/null) in
-        "'idle'"|"'timeout'"|"")
-            ;;
-        *)
-            echo "WARNING:  gnome-keyring-daemon is not configured to forget passwords." >&2
-            echo "          It is strongly suggested that you run the following command:" >&2
-            echo "          gsettings set org.gnome.crypto.cache gpg-cache-method idle" >&2
-            ;;
-    esac
+    # Everything but listing names needs gpg.
+    if test "$mode" != -l && ! command -v "$gpgcmd" > /dev/null; then
+        echo "$prog: gpg (GnuPG 2.1 or later) is needed, and wasn't found" >&2
+        exit 1
+    fi
 
     case "$mode" in
         "")
             need_key "$target"
-            code=$("$gpgcmd" "${gpgoptions[@]}" -d "$keydir/$target.gpg" | warn_expiry=1 totp) || exit 1
+            open_key "$target"
+            code=$(printf '%s\n' "$secret" | warn_expiry=1 totp) || exit 1
             if key_is_old "$keydir/$target.gpg"; then
                 echo "$prog: $target's key uses older encryption; run '$prog -r $target' to upgrade it" >&2
             fi
             if test -n "$WAYLAND_DISPLAY" && command -v wl-copy > /dev/null; then
-                echo "Sending code to Wayland clipboard"
-                printf '%s' "$code" | wl-copy
+                copy_code Wayland wl-copy
             elif test -n "$DISPLAY" && command -v xclip > /dev/null; then
-                echo "Sending code to X clipboard"
-                printf '%s' "$code" | xclip -selection clipboard -i
+                copy_code X xclip -selection clipboard -i
             elif test -n "$DISPLAY" && command -v xsel > /dev/null; then
-                echo "Sending code to X clipboard"
-                printf '%s' "$code" | xsel --clipboard --input
-            elif test -n "$DISPLAY" && command -v pbcopy > /dev/null; then
-                echo "Sending code to OSX clipboard"
-                printf '%s' "$code" | pbcopy
+                copy_code X xsel --clipboard --input
+            elif test -n "$macos$DISPLAY" && command -v pbcopy > /dev/null; then
+                copy_code OSX pbcopy
             else
                 echo "$code"
             fi
@@ -1187,6 +1494,7 @@ main() {
                 echo "$prog: $keydir/$target.gpg exists already; please delete it." >&2
                 exit 1
             fi
+            need_tty
             mkdir -p "$keydir" || exit 1
             {
                 key=
@@ -1196,9 +1504,11 @@ main() {
                 if test -z "$key"; then
                     echo -n "Enter Base32-encoded authenticator key: "
                     IFS= read -r key
+                    key=${key%"$cr"}
                     case "$key" in
                         otpauth-migration://*)
-                            key=$(printf '%s\n' "$key" | qr_uris | gk)
+                            key=$(printf '%s\n' "$key" | qr_uris) || exit 1
+                            test -z "$key" || key=$(printf '%s\n' "$key" | gk)
                             ;;
                     esac
                     if test -z "$key"; then
@@ -1215,11 +1525,7 @@ main() {
             # The key keeps its passphrase; -R changes passphrases.
             need_key "$target"
             umask 077
-            { ask_pass "Passphrase: " || exit 1; } 3< "$ttydev" || exit 1
-            if ! secret=$(decrypt_with "$keydir/$target.gpg" "$pass"); then
-                echo "$prog: that passphrase doesn't open $target's key" >&2
-                exit 1
-            fi
+            open_key "$target"
             # Check the key decrypted to something valid before replacing
             # the file, so a failed decryption can't lose the key.
             if test -z "$secret"; then
@@ -1238,15 +1544,20 @@ main() {
             ;;
         -v|-xv)
             need_key "$target"
-            secret=$("$gpgcmd" "${gpgoptions[@]}" -d "$keydir/$target.gpg") || exit 1
+            open_key "$target"
+            printf '%s\n' "$secret" | totp 0 > /dev/null || exit 1
             case "$secret" in
                 otpauth://totp/*)
                     ;;
                 *)
-                    secret="otpauth://totp/$target?secret=$secret&issuer=$target"
+                    # The name goes in the URI, where characters such as
+                    # "#", "?" and "&" would end it early unless encoded.
+                    string_bytes "$target"
+                    name=$(uri_encode "${bytes[@]}")
+                    secret="otpauth://totp/$name?secret=$secret&issuer=$name"
                     ;;
             esac
-            secret=${secret// /}
+            secret=${secret//[$ws]/}
             if test -z "$DISPLAY"; then
                 printf '%s' "$secret" | qrencode -t ansi
             elif command -v display > /dev/null; then
@@ -1265,7 +1576,8 @@ main() {
                 test -f "$f" || continue
                 name=${f##*/}
                 name=${name%.gpg}
-                echo "$name"
+                # Not echo, which would take a name such as "-n" for an option.
+                printf '%s\n' "$name"
                 if key_is_old "$f"; then
                     old+="${old:+, }$name"
                 fi
