@@ -37,14 +37,21 @@
 
 
 # Note whether the terminal takes UTF-8, which the locale is the only
-# sign of, then work in bytes whatever the locale.  Labels and names
-# arrive from QR codes and pasted URIs, and bash's handling of multibyte
-# text goes wrong on bytes that aren't valid in the locale's encoding.
-# Nothing ttp runs needs the locale.
-case "${LC_ALL:-${LC_CTYPE:-${LANG-}}}" in
-    *[Uu][Tt][Ff]-8*|*[Uu][Tt][Ff]8*) utf8_terminal=1 ;;
-    *) utf8_terminal= ;;
-esac
+# sign of, then work in bytes whatever the locale.  The locale's name
+# doesn't settle it: it can name a locale that isn't installed, in
+# which case a terminal that goes by the locale works in bytes, and
+# many UTF-8 locales don't have UTF-8 in their names.  What the C
+# library made of it does, and bash shows that: only in a UTF-8 locale
+# is a euro sign, which is three bytes, one character long.
+utf8_terminal=$'\342\202\254'
+if test ${#utf8_terminal} -eq 1; then
+    utf8_terminal=1
+else
+    utf8_terminal=
+fi
+# Labels and names arrive from QR codes and pasted URIs, and bash's
+# handling of multibyte text goes wrong on bytes that aren't valid in
+# the locale's encoding.  Nothing ttp runs needs the locale.
 LC_ALL=C
 
 # ttp's patterns are written for a shell that tells capitals from small
@@ -705,32 +712,87 @@ qr_uris() {
     return $rc
 }
 
-# Print $1 with "?" for anything in it that could act on the terminal,
-# change the order text is shown in, or not show at all: control
-# characters, and in UTF-8 the C1 controls (U+0080 to U+009F), the
-# zero-width characters and direction marks (U+200B to U+200F, U+2060 to
-# U+2064, U+FEFF and U+061C), the line and paragraph separators and the
-# direction overrides (U+2028 to U+202E), and the direction isolates
-# (U+2066 to U+2069).  It is for text from a QR code or a URI, which is
-# not ttp's to trust, and for names, which may have come from one.
+# Set len to the length of the UTF-8 character that starts at byte $1 of
+# the array bytes, or to 0 if what starts there isn't one: not a first
+# byte, too few of the bytes 0x80 to 0xBF after it, or one of the forms
+# that UTF-8 rules out (a longer spelling of a shorter character, half
+# of a UTF-16 pair, or a number past the last character).
+utf8_char() {
+    local i=$1 b=${bytes[$1]} j
+    len=0
+    if ((b >= 194 && b <= 223)); then
+        len=2
+    elif ((b >= 224 && b <= 239)); then
+        len=3
+    elif ((b >= 240 && b <= 244)); then
+        len=4
+    else
+        return
+    fi
+    # (A byte past the end of the array counts as 0 here.)
+    for ((j = 1; j < len; j++)); do
+        if ((bytes[i+j] < 128 || bytes[i+j] > 191)); then
+            len=0
+            return
+        fi
+    done
+    case $b in
+        224) ((bytes[i+1] >= 160)) || len=0 ;;
+        237) ((bytes[i+1] <= 159)) || len=0 ;;
+        240) ((bytes[i+1] >= 144)) || len=0 ;;
+        244) ((bytes[i+1] <= 143)) || len=0 ;;
+    esac
+}
+
+# Print $1 with "?" for anything in it that could act on the terminal or
+# change the order text is shown in, and for the commonest of what
+# doesn't show at all: control characters, and in UTF-8 the C1 controls
+# (U+0080 to U+009F), the zero-width characters and direction marks
+# (U+200B to U+200F, U+FEFF and U+061C), the line and paragraph
+# separators and the direction overrides (U+2028 to U+202E), and the
+# word joiner, direction isolates and other characters for formatting
+# that come after it (U+2060 to U+206F).  It is for text from a QR code
+# or a URI, which is not ttp's to trust, and for names, which may have
+# come from one.
 printable() {
-    local s=$1 c2=$'\302' e280=$'\342\200' e281=$'\342\201'
+    local s=$1 out i len c2=$'\302' e280=$'\342\200' e281=$'\342\201'
     local alm=$'\330\234' bom=$'\357\273\277'
     local c1=$'\200\201\202\203\204\205\206\207\210\211\212\213\214\215\216\217'
     local marks=$'\213\214\215\216\217\250\251\252\253\254\255\256'
-    local iso=$'\240\241\242\243\244\246\247\250\251'
+    local format=$'\240\241\242\243\244\245\246\247\250\251\252\253\254\255\256\257'
+    local -a bytes
     c1+=$'\220\221\222\223\224\225\226\227\230\231\232\233\234\235\236\237'
     s=${s//[[:cntrl:]]/?}
     s=${s//"$c2"[$c1]/?}
     s=${s//"$e280"[$marks]/?}
-    s=${s//"$e281"[$iso]/?}
+    s=${s//"$e281"[$format]/?}
     s=${s//"$alm"/?}
     s=${s//"$bom"/?}
-    # A terminal that doesn't take UTF-8 acts on the C1 bytes themselves,
-    # wherever they are, so there none may pass, though that also breaks
-    # the UTF-8 characters that have one in them.
     if test -z "$utf8_terminal"; then
+        # A terminal that doesn't take UTF-8 acts on the C1 bytes
+        # themselves, wherever they are, so there none may pass, though
+        # that also breaks the UTF-8 characters that have one in them.
         s=${s//[$c1]/?}
+    else
+        # One that does shows a byte that isn't part of a character as
+        # a mark of its own, or as nothing at all.
+        case "$s" in
+            *[![:ascii:]]*)
+                out=
+                string_bytes "$s"
+                for ((i = 0; i < ${#bytes[@]}; i++)); do
+                    len=1
+                    ((bytes[i] < 128)) || utf8_char "$i"
+                    if ((len > 0)); then
+                        out+=${s:i:len}
+                        i=$((i + len - 1))
+                    else
+                        out+='?'
+                    fi
+                done
+                s=$out
+                ;;
+        esac
     fi
     printf '%s\n' "$s"
 }
@@ -779,70 +841,27 @@ uri_names() {
     done
 }
 
-# Set len to the length of the UTF-8 character that starts at byte $1 of
-# the array bytes, or to 0 if what starts there isn't one: not a first
-# byte, too few of the bytes 0x80 to 0xBF after it, or one of the forms
-# that UTF-8 rules out (a longer spelling of a shorter character, half
-# of a UTF-16 pair, or a number past the last character).
-utf8_char() {
-    local i=$1 b=${bytes[$1]} j
-    len=0
-    if ((b >= 194 && b <= 223)); then
-        len=2
-    elif ((b >= 224 && b <= 239)); then
-        len=3
-    elif ((b >= 240 && b <= 244)); then
-        len=4
-    else
-        return
-    fi
-    # (A byte past the end of the array counts as 0 here.)
-    for ((j = 1; j < len; j++)); do
-        if ((bytes[i+j] < 128 || bytes[i+j] > 191)); then
-            len=0
-            return
-        fi
-    done
-    case $b in
-        224) ((bytes[i+1] >= 160)) || len=0 ;;
-        237) ((bytes[i+1] <= 159)) || len=0 ;;
-        240) ((bytes[i+1] >= 144)) || len=0 ;;
-        244) ((bytes[i+1] <= 143)) || len=0 ;;
-    esac
-}
-
 # Print $1 made into a service name that's easy to type: lowercase, with
-# runs of spaces, ASCII punctuation other than ._@+-, whatever printable
-# replaces in UTF-8 and any byte that isn't part of a UTF-8 character as
-# one dash, no dash or dot at the start or dash at the end, and at most
-# 64 bytes long.
+# runs of spaces, ASCII punctuation other than ._@+- and whatever
+# printable replaces in UTF-8 as one dash, no dash or dot at the start
+# or dash at the end, and at most 64 bytes long.
 name_from() {
     local upper=ABCDEFGHIJKLMNOPQRSTUVWXYZ lower=abcdefghijklmnopqrstuvwxyz
-    local punct=$' \t!"#$%&\'()*,/:;<=>?[\\]^`{|}~' out='' c p i len s
+    local punct=$' \t!"#$%&\'()*,/:;<=>?[\\]^`{|}~' out='' c p i s
     local -a bytes
     # A name is a file's name, so it is UTF-8 whatever the terminal
-    # takes (printable sees to how it is shown), and nothing but UTF-8:
-    # on macOS a file can't have any other name.
+    # takes (printable sees to how it is shown), and nothing but UTF-8,
+    # which printable's rules for UTF-8 leave it: on macOS a file can't
+    # have any other name.
     s=$(utf8_terminal=1 printable "$1")
-    string_bytes "$s"
-    for ((i = 0; i < ${#bytes[@]}; i++)); do
+    for ((i = 0; i < ${#s}; i++)); do
         c=${s:i:1}
-        if ((bytes[i] < 128)); then
-            case "$upper" in
-                *"$c"*) p=${upper%%"$c"*}; c=${lower:${#p}:1} ;;
-            esac
-            case "$punct" in
-                *"$c"*) c=- ;;
-            esac
-        else
-            utf8_char "$i"
-            if ((len > 0)); then
-                c=${s:i:len}
-                i=$((i + len - 1))
-            else
-                c=-
-            fi
-        fi
+        case "$upper" in
+            *"$c"*) p=${upper%%"$c"*}; c=${lower:${#p}:1} ;;
+        esac
+        case "$punct" in
+            *"$c"*) c=- ;;
+        esac
         out+="$c"
     done
     while test "${out//--/-}" != "$out"; do

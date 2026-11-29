@@ -560,19 +560,27 @@ check "printable: line separators and direction overrides" "a??b?" \
 check "printable: direction isolates" "?a?" "$(printable $'\342\201\246a\342\201\251')"
 check "printable: zero-width characters and direction marks" "a?b?c?d?e?f?g?" \
     "$(printable $'a\342\200\213b\342\200\215c\342\200\217d\342\201\240e\342\201\244f\357\273\277g\330\234')"
+check "printable: the characters for formatting after the word joiner" "a?b?c?d?e" \
+    "$(printable $'a\342\201\240b\342\201\245c\342\201\252d\342\201\257e')"
 check "printable: the characters next to those are kept" \
-    $'\302\240\342\200\247\342\200\257\342\201\245\342\201\252\342\200\212\342\200\220\342\201\237\330\233\357\273\276' \
-    "$(printable $'\302\240\342\200\247\342\200\257\342\201\245\342\201\252\342\200\212\342\200\220\342\201\237\330\233\357\273\276')"
+    $'\302\240\342\200\247\342\200\257\342\201\237\342\201\260\342\200\212\342\200\220\330\233\357\273\276' \
+    "$(printable $'\302\240\342\200\247\342\200\257\342\201\237\342\201\260\342\200\212\342\200\220\330\233\357\273\276')"
 # A terminal that doesn't take UTF-8 acts on bytes 0x80 to 0x9f wherever
 # they are: 0x9b there is what ESC [ is anywhere.  On one that does take
 # it, they are parts of characters, such as the second byte of a sharp s.
 check "printable: on a terminal that doesn't take UTF-8, no byte from 0x80 to 0x9f" \
     $'a?31m Stra\303?e ?\240\377' "$(utf8_terminal='' printable $'a\23331m Stra\303\237e \205\240\377')"
-check "printable: on one that does, they are parts of characters" \
-    $'a\23331m Stra\303\237e' "$(printable $'a\23331m Stra\303\237e')"
+# On one that does, they are kept where they are parts of characters.
+# A byte that is not part of any character shows there as a mark of its
+# own, or as nothing: it becomes "?" too.
+check "printable: on one that does, they are kept as parts of characters, and only so" \
+    $'a?31m Stra\303\237e' "$(printable $'a\23331m Stra\303\237e')"
+check "printable: bytes that aren't UTF-8, one ? for each" $'x?y?z???\360\237\230\200??' \
+    "$(printable $'x\377y\303z\355\240\200\360\237\230\200\342\202')"
 
-# What the terminal takes is read from the locale's name, the only sign
-# there is of it.  The locale needn't be installed for that.
+# What the terminal takes is told from the locale: not from its name,
+# which may be of a locale the system hasn't got, or leave UTF-8 unsaid,
+# but from what the C library makes of it, as bash shows.
 # terminal_for VAR=VALUE...: print 1 if ttp, started with only those
 # locale variables, takes the terminal for a UTF-8 one, or else 0.
 terminal_for() {
@@ -582,12 +590,39 @@ terminal_for() {
         env "$@" "$BASH" -c 'source "$1"; echo "${utf8_terminal:-0}"' ttp "$ttp"
     ) 2> /dev/null
 }
-check "UTF-8 terminal: LC_ALL says so" 1 "$(terminal_for LC_ALL=en_US.UTF-8)"
-check "UTF-8 terminal: LANG says so, in small letters" 1 "$(terminal_for LANG=de_DE.utf8)"
-check "UTF-8 terminal: LC_CTYPE counts before LANG" 1 "$(terminal_for LANG=C LC_CTYPE=C.UTF-8)"
-check "UTF-8 terminal: LC_ALL counts before both" 0 "$(terminal_for LC_ALL=C LC_CTYPE=C.UTF-8 LANG=C.UTF-8)"
-check "UTF-8 terminal: not in a Latin-1 locale" 0 "$(terminal_for LANG=en_US.ISO-8859-1)"
-check "UTF-8 terminal: not with no locale at all" 0 "$(terminal_for TERM=dumb)"
+# in_utf8 VAR=VALUE...: print 1 if bash, started with only those locale
+# variables, takes the two bytes of a UTF-8 character for one character.
+in_utf8() {
+    (
+        unset LC_ALL LC_CTYPE LANG
+        # shellcheck disable=SC2016
+        env "$@" "$BASH" -c 's=$1; test ${#s} -eq 1 && echo 1 || echo 0' sh $'\303\244'
+    ) 2> /dev/null
+}
+# A UTF-8 locale that this system has.
+utf8=
+for locale in C.UTF-8 en_US.UTF-8; do
+    if test "$(in_utf8 LC_ALL=$locale)" = 1; then
+        utf8=$locale
+        break
+    fi
+done
+check "UTF-8 terminal: not in the C locale" 0 "$(terminal_for LC_ALL=C)"
+if test -n "$utf8"; then
+    check "UTF-8 terminal: in a UTF-8 locale" 1 "$(terminal_for LC_ALL=$utf8)"
+    check "UTF-8 terminal: in one named by LANG" 1 "$(terminal_for LANG=$utf8)"
+    check "UTF-8 terminal: LC_CTYPE counts before LANG" 1 "$(terminal_for LANG=C LC_CTYPE=$utf8)"
+    check "UTF-8 terminal: LC_ALL counts before both" 0 "$(terminal_for LC_ALL=C LC_CTYPE=$utf8 LANG=$utf8)"
+else
+    echo "  (no UTF-8 locale found; skipping the tests that need one)"
+fi
+# Names that say one thing where the system may do another: a UTF-8
+# locale it hasn't got (most systems then work in bytes), and a UTF-8
+# locale whose name doesn't say so (where the system has it, or takes
+# any name for UTF-8).  ttp goes by what the system does.
+for setting in LANG=xx_XX.UTF-8 LC_ALL=xx_XX.utf8 LANG=en_IN LC_ALL=vi_VN TERM=dumb; do
+    check "UTF-8 terminal: as the system takes $setting" "$(in_utf8 "$setting")" "$(terminal_for "$setting")"
+done
 check "name_from: control characters become dashes" "evil-2j-corp" "$(name_from $'Evil\033[2J\r\nCorp\a')"
 check "name_from: so do C1 controls and direction overrides" "a-b" "$(name_from $'a\302\233\342\200\256b')"
 check "name_from: and characters that don't show" "git-hub" "$(name_from $'Git\342\200\213Hub\357\273\277')"
@@ -2202,17 +2237,8 @@ check "-l lists a name that looks like an option of echo" "-n"$'\n'"github" \
 
 # ttp works in bytes, whatever the locale.  In a UTF-8 locale, bash 5.2
 # gives back stray memory for a label like this one, which is not valid
-# UTF-8, when it takes the label out of the URI.
-# In such a locale bash takes the two bytes of a UTF-8 character for one
-# character, which tells whether the system has the locale.
-utf8=
-for locale in C.UTF-8 en_US.UTF-8; do
-    # shellcheck disable=SC2016
-    if test "$(LC_ALL=$locale "$BASH" -c 's=$1; echo ${#s}' sh $'\303\244' 2> /dev/null)" = 1; then
-        utf8=$locale
-        break
-    fi
-done
+# UTF-8, when it takes the label out of the URI.  (The locale is the one
+# found above.)
 if test -n "$utf8"; then
     mkdir -p "$tmp/utf8bin"
     printf '#!/bin/sh\ncat "%s"\n' "$tmp/screen" > "$tmp/utf8bin/zbarimg"
@@ -2223,7 +2249,7 @@ if test -n "$utf8"; then
         out=$(env PATH="$tmp/utf8bin:$PATH" LC_ALL="$utf8" XDG_CONFIG_HOME="$tmp/utf8home" DISPLAY=:0 \
             "$BASH" -c "$ttp_main" ttp "$ttp" "$tmp/answers" -C 2>&1 < /dev/null)
         check_contains "label that isn't valid UTF-8, in a UTF-8 locale (try $try)" \
-            $'Import \305\\c/ as c? (Y/n/other name)' "$out"
+            $'Import ?\\c/ as c? (Y/n/other name)' "$out"
     done
     : > "$tmp/screen"
 else

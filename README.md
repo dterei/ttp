@@ -125,9 +125,9 @@ control characters, or start with `-` or `.`. (`ttp` 1.2 could save a
 key under a name with a control character in it, from a QR code or a
 file with Windows line endings. Such a key still works: Tab completion
 types its name.) Wherever `ttp` shows a name on the terminal, a
-character that would act on the terminal, or not show at all, is shown
-as `?`; `ttp -l` prints names as they are when its output goes to a
-program or a file.
+character that would act on the terminal is shown as `?`, and so are
+the commonest of the characters that don't show at all; `ttp -l` prints
+names as they are when its output goes to a program or a file.
 
 A key can be a base32 secret or an `otpauth://totp/` URI, such as the
 ones in QR codes. URIs may set `digits` (1 to 10), `period`, and
