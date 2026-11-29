@@ -984,43 +984,76 @@ gk() {
 # it or asking for anything: "current" for the settings in gpgencrypt,
 # "old" for weaker ones, "legacy" for a file with no integrity check at
 # all, as gpg before 2.1 wrote by default, and "unchecked" for any other
-# file with no integrity check, which ttp doesn't open.  Prints nothing
-# for a file that isn't encrypted with a passphrase.
+# file with no integrity check, which ttp doesn't open.  Nor does it
+# open a "foreign" one, which has something in it besides passphrase
+# packets and encrypted data.  Prints nothing for a file in which gpg
+# shows no passphrase packet.
 key_kind() {
-    local packets line tag tags=' ' first nl=$'\n'
+    local packets line tag tags=' ' keyed='' legacy=1 foreign=''
     packets=$("$gpgcmd" --batch --list-only --list-packets "$1" 2> /dev/null < /dev/null)
-    case "$packets" in
-        *":symkey enc packet:"*) ;;
-        *) return ;;
-    esac
     # gpg heads each packet with a line that gives its number, the
-    # "tag": encrypted data is 9 with no integrity check, and 18 with
-    # one.  (Not every gpg also names the check of a packet 18.)
+    # "tag": 3 is a passphrase packet, and encrypted data is 9 with no
+    # integrity check, and 18 or 20 with one.  (Not every gpg also names
+    # the check of a packet 18.)  A line that starts with the packet's
+    # kind follows; text from inside a packet never starts a line.
+    #
+    # A key file is passphrase packets and encrypted data, which is all
+    # that gpg puts in one.  From a file with anything else in it, gpg
+    # may give a key without needing the passphrase: what is encrypted
+    # to a public key as well it decrypts with the private key, and
+    # what isn't encrypted it copies out, whatever passphrase it is
+    # given.  Such a file is foreign.
+    #
+    # Old gpg left the integrity check out only with its old ciphers
+    # (IDEA, 3DES, CAST5 and Blowfish, numbers 1 to 4), and wrote one
+    # passphrase packet, which names the cipher, and the data.  A legacy
+    # key is a file of just that: no packet but passphrase packets and
+    # data with no check, and every passphrase packet naming an old
+    # cipher and holding no key of its own for the data.  Whichever
+    # packet gpg then goes by, it decrypts with an old cipher: so a file
+    # that was saved with a check can't be turned into one that seems
+    # never to have had it, as a key file names its cipher and naming
+    # another makes it undecryptable; and nothing put before or after
+    # the packets of a file with another cipher makes a legacy key of
+    # it.  Nor does adding a packet 9 to a file: it has its packet 18
+    # still.
     while IFS= read -r line; do
         case "$line" in
             "# off="*" tag="*)
                 tag=${line#*" tag="}
-                tags+="${tag%%[!0123456789]*} "
+                tag=${tag%%[!0123456789]*}
+                tags+="$tag "
+                case "$tag" in
+                    3|9) ;;
+                    18|20) legacy= ;;
+                    *) foreign=1 ;;
+                esac
+                ;;
+            ":symkey enc packet:"*)
+                keyed=1
+                case "$line" in
+                    *seskey*) legacy= ;;
+                    *"cipher "[1234]","*) ;;
+                    *) legacy= ;;
+                esac
                 ;;
         esac
     done < <(printf '%s\n' "$packets")
-    # Old gpg left the check out only with its old ciphers (IDEA, 3DES,
-    # CAST5 and Blowfish, numbers 1 to 4).  Asking for one of them too
-    # means a file that was saved with a check can't be turned into one
-    # that seems never to have had it: a key file names its cipher, and
-    # naming another makes it undecryptable.  The cipher that counts is
-    # the one in the first passphrase packet, which is the one gpg goes
-    # by: a second packet that names an old cipher changes nothing.
-    # Nor does adding a packet 9 to a file make it a legacy key: it has
-    # its packet 18 still.
+    if test -n "$foreign"; then
+        echo foreign
+        return
+    fi
+    test -n "$keyed" || return
+    # Only a file seen to have a packet 9 is without a check: should a
+    # gpg not give the numbers, no key is taken for a legacy one.
     case "$tags" in
         *" 18 "*) ;;
         *" 9 "*)
-            first=${packets#*":symkey enc packet:"}
-            case "${first%%"$nl"*}" in
-                *"cipher "[1234]","*) echo legacy ;;
-                *) echo unchecked ;;
-            esac
+            if test -n "$legacy"; then
+                echo legacy
+            else
+                echo unchecked
+            fi
             return
             ;;
     esac
@@ -1194,11 +1227,19 @@ decrypt_with() {
     decrypt_opts=("${gpgoptions[@]}" --batch --passphrase-fd 0)
     # gpg refuses a file that has no integrity check unless told to go
     # on.  Only tell it to for a legacy key, which never had one: for
-    # any other key the option would let a failed check pass.
+    # any other key the option would let a failed check pass.  And gpg
+    # isn't asked about a foreign file at all: what it made of one
+    # would not show that the passphrase is right, or that the key is
+    # one that was saved with it.
     kind=$(key_kind "$1")
-    if test "$kind" = legacy; then
-        decrypt_opts+=(--ignore-mdc-error)
-    fi
+    case "$kind" in
+        legacy) decrypt_opts+=(--ignore-mdc-error) ;;
+        foreign)
+            printf "%s: %s isn't a key file encrypted with a passphrase alone, so %s won't use it; if you trust the file, 'gpg -d' shows the key in it, for '%s -c' to save again\n" \
+                "$prog" "$(printable "$1")" "$prog" "$prog" >&2
+            return 2
+            ;;
+    esac
     pass_forms "$2"
     for form in "${forms[@]}"; do
         out=$(decrypt_once "$1" "$form")

@@ -1013,20 +1013,25 @@ check_kind "legacy key: kind" legacy "$tmp/config/ttp/legacy.gpg"
 check_kind "current key: kind" current "$tmp/config/ttp/demo.gpg"
 check_kind "not a key file: no kind" "" "$ttp"
 # GnuPG 2.5 doesn't name the integrity check when it lists a packet that
-# has one, as earlier ones do ("mdc_method: 2").  This stand-in lists a
+# has one, as earlier ones do ("mdc_method: 2").  A stand-in lists a
 # file as 2.5 does, so that the tests try that with any gpg.
-mkdir -p "$tmp/gpg25bin"
-cat > "$tmp/gpg25bin/gpg" <<EOF
+# gpg_listing_without DIR PATTERN: make $tmp/DIR/gpg, a gpg whose listing
+# of a file's packets lacks the lines that match PATTERN.
+gpg_listing_without() {
+    mkdir -p "$tmp/$1"
+    cat > "$tmp/$1/gpg" <<EOF
 #!/bin/sh
 case " \$* " in
     *" --list-packets "*)
-        "$real_gpg" "\$@" | grep -v 'mdc_method:'
+        "$real_gpg" "\$@" | grep -v '$2'
         exit 0
         ;;
 esac
 exec "$real_gpg" "\$@"
 EOF
-chmod +x "$tmp/gpg25bin/gpg"
+    chmod +x "$tmp/$1/gpg"
+}
+gpg_listing_without gpg25bin 'mdc_method:'
 check "current key, listed as gpg 2.5 lists it: kind" current \
     "$(gpgcmd=$tmp/gpg25bin/gpg key_kind "$tmp/config/ttp/demo.gpg")"
 check "legacy key, listed as gpg 2.5 lists it: kind" legacy \
@@ -1143,6 +1148,47 @@ check_kind "AES file with no integrity check and a second packet naming an old c
     unchecked "$tmp/config/ttp/decoy.gpg"
 run -x decoy
 check "AES file with no integrity check and a second packet naming an old cipher: exit status" 1 "$rc"
+# Nor by having an old cipher's passphrase packet put in before its own.
+# gpg goes by the first it can use; ttp, so as not to depend on which
+# that is, asks that they all name an old cipher.
+{
+    # shellcheck disable=SC2059
+    printf '\303\015\004\003\003\002\021\022\023\024\025\026\027\030\140'
+    cat "$tmp/config/ttp/nocheck.gpg"
+} > "$tmp/config/ttp/decoy.gpg"
+check_kind "AES file with no integrity check and a packet naming an old cipher before its own: not a legacy key" \
+    unchecked "$tmp/config/ttp/decoy.gpg"
+# The same with one that gpg passes over: it has noise where a key for
+# the data would be, which gpg 2.4 fails to make a key of, and so goes
+# on to the next packet.
+{
+    # shellcheck disable=SC2059
+    printf '\303\036\004\003\003\002\021\022\023\024\025\026\027\030\140\001\002\003\004\005\006\007\010\011\012\013\014\015\016\017\020\021'
+    cat "$tmp/config/ttp/nocheck.gpg"
+} > "$tmp/config/ttp/decoy.gpg"
+check_kind "AES file with no integrity check and a packet gpg passes over before its own: not a legacy key" \
+    unchecked "$tmp/config/ttp/decoy.gpg"
+run -x decoy
+check "AES file with no integrity check and a packet gpg passes over before its own: exit status" 1 "$rc"
+# A legacy key is nothing but what old gpg wrote: passphrase packets
+# that name an old cipher and hold no key of their own for the data, and
+# data with no check.  With such a packet in a legacy key, or a packet
+# of gpg's newer form after it, the file is not taken for one.
+legacy_key "$tmp/legacy.gpg"
+{
+    # shellcheck disable=SC2059
+    printf '\303\036\004\003\003\002\021\022\023\024\025\026\027\030\140\001\002\003\004\005\006\007\010\011\012\013\014\015\016\017\020\021'
+    cat "$tmp/legacy.gpg"
+} > "$tmp/config/ttp/decoy.gpg"
+check_kind "legacy key with a passphrase packet that holds a key added: not a legacy key" \
+    unchecked "$tmp/config/ttp/decoy.gpg"
+{
+    cat "$tmp/legacy.gpg"
+    # shellcheck disable=SC2059
+    printf '\324\004\001\011\002\020'
+} > "$tmp/config/ttp/decoy.gpg"
+check_kind "legacy key with a packet of gpg's newer form added: not a legacy key" \
+    unchecked "$tmp/config/ttp/decoy.gpg"
 rm -f "$tmp/config/ttp/decoy.gpg"
 # The file is always the same, so this passphrase is always wrong for it.
 runt 'wrong-passphrase\n' -x nocheck
@@ -1150,6 +1196,78 @@ check_contains "AES file with no integrity check, wrong passphrase: says that" \
     "that passphrase doesn't open nocheck's key" "$out"
 check "AES file with no integrity check, wrong passphrase: and no more" no \
     "$(printf '%s\n' "$out" | grep -q 'integrity check' && echo yes || echo no)"
+
+# A key file is passphrase packets and encrypted data.  gpg makes what
+# it can of a file with anything else in it, and may not need the
+# passphrase to: what isn't encrypted it copies out, and what is
+# encrypted to a public key as well it decrypts with the private key.
+# ttp would then give a code whatever passphrase was typed, from a file
+# that anyone could have put there.  Such a file is "foreign", and gpg is
+# not asked about it.  Here: a key that isn't encrypted; a passphrase
+# packet followed by one; a key file with a packet for a public key
+# before it; a legacy key after the packet that old versions of PGP
+# began with; and the AES file with no check after a packet whose text
+# reads like gpg's listing of a passphrase packet.
+plain_key() {
+    # shellcheck disable=SC2059
+    printf "\\313\\$(printf '%03o' $((7 + ${#key})))b\\000\\000\\000\\000\\000%s\\n" "$key"
+}
+plain_key > "$tmp/config/ttp/foreign-plain.gpg"
+{
+    dd if="$tmp/config/ttp/nocheck.gpg" bs=1 count=15 2> /dev/null
+    plain_key
+} > "$tmp/config/ttp/foreign-half.gpg"
+{
+    # shellcheck disable=SC2059
+    printf '\301\015\003\001\002\003\004\005\006\007\010\001\000\010\377'
+    cat "$tmp/whole.gpg"
+} > "$tmp/config/ttp/foreign-public.gpg"
+legacy_key "$tmp/legacy.gpg"
+{
+    printf '\312\003PGP'
+    cat "$tmp/legacy.gpg"
+} > "$tmp/config/ttp/foreign-marker.gpg"
+{
+    printf '\375\076%s' ':symkey enc packet: version 4, cipher 3, aead 0, s2k 3, hash 2'
+    cat "$tmp/config/ttp/nocheck.gpg"
+} > "$tmp/config/ttp/foreign-text.gpg"
+for name in plain half public marker text; do
+    check_kind "foreign key file ($name): kind" foreign "$tmp/config/ttp/foreign-$name.gpg"
+    for mode in -x -xv; do
+        run $mode "foreign-$name"
+        check "foreign key file ($name): $mode: exit status" 1 "$rc"
+        check_contains "foreign key file ($name): $mode: says why, and what can be done" \
+            "ttp: $tmp/config/ttp/foreign-$name.gpg isn't a key file encrypted with a passphrase alone, so ttp won't use it; if you trust the file, 'gpg -d' shows the key in it, for 'ttp -c' to save again" "$out"
+        # (The temporary directory's name may have digits in it.)
+        case "${out//"$tmp"/}" in
+            *[0-9][0-9][0-9][0-9][0-9][0-9]*|*otpauth*|*"that passphrase"*)
+                fail "foreign key file ($name): $mode: printed a code or a URI, or blamed the passphrase" "$out"
+                ;;
+        esac
+    done
+done
+# -r can't upgrade one, so -l doesn't say to; and -r leaves it alone.
+"$BASH" "$ttp" -l > /dev/null 2> "$tmp/stderr"
+check "foreign key files: -l doesn't say to upgrade them" "" "$(cat "$tmp/stderr")"
+cp "$tmp/config/ttp/foreign-plain.gpg" "$tmp/foreign.backup"
+runt 'test-passphrase\n' -xr foreign-plain
+check "foreign key file: -xr: exit status" 1 "$rc"
+check "foreign key file: -xr: file left alone" same \
+    "$(cmp -s "$tmp/foreign.backup" "$tmp/config/ttp/foreign-plain.gpg" && echo same || echo changed)"
+rm -f "$tmp/config/ttp"/foreign-*.gpg
+# When one is the newest key file, the one a new key's passphrase is
+# checked against, it doesn't pass any passphrase as the right one.
+mkdir -p "$tmp/foreign"
+cp "$tmp/whole.gpg" "$tmp/foreign/real.gpg"
+touch -t 200001010000 "$tmp/foreign/real.gpg"
+plain_key > "$tmp/foreign/plain.gpg"
+printf '%s\n' any-passphrase any-passphrase any-passphrase > "$tmp/answers"
+out=$(keydir=$tmp/foreign ttydev=$tmp/answers main -xc new 2>&1 <<< "$key")
+check "-xc when the newest key file is foreign: exit status" 1 "$?"
+check_contains "-xc when the newest key file is foreign: message" \
+    "couldn't decrypt plain's key, your newest, to check the passphrase" "$out"
+check "-xc when the newest key file is foreign: no key saved" no \
+    "$(test -e "$tmp/foreign/new.gpg" && echo yes || echo no)"
 rm -f "$tmp/config/ttp/nocheck.gpg"
 
 # Nor is a file legacy that names an old cipher but has an integrity
@@ -1173,6 +1291,17 @@ out=$(keydir=$tmp/config/ttp ttydev=$tmp/answers gpgcmd=$tmp/gpg25bin/gpg main -
 check "changed file with an old cipher and an integrity check, listed as gpg 2.5 lists it: exit status" 1 $?
 check_contains "changed file with an old cipher and an integrity check, listed as gpg 2.5 lists it: gpg's reason" \
     "encrypted message has been manipulated" "$out"
+# gpg's listing has changed before.  Should a gpg leave out the lines
+# that give the packets' numbers, which is how a file is seen to have no
+# integrity check, no file is taken for a legacy key: not this one,
+# which has a check, and not a real one, which then can't be read until
+# ttp knows that gpg.
+gpg_listing_without gpgbarebin '^# off='
+check "changed file with an old cipher and an integrity check, listed without packet numbers: not a legacy key" old \
+    "$(gpgcmd=$tmp/gpgbarebin/gpg key_kind "$tmp/config/ttp/cast5.gpg")"
+legacy_key "$tmp/legacy.gpg"
+check "legacy key, listed without packet numbers: not taken for one" old \
+    "$(gpgcmd=$tmp/gpgbarebin/gpg key_kind "$tmp/legacy.gpg")"
 # Nor does it become a legacy key by having a packet with no integrity
 # check added after the one that has it.
 printf '\311\014\001\002\003\004\005\006\007\010\011\012\013\014' >> "$tmp/config/ttp/cast5.gpg"

@@ -108,7 +108,10 @@ If a key file has been damaged or changed since it was saved, `ttp` says
 that it couldn't decrypt it, and stops, rather than give a code. For the
 same reason it won't open a key file that has no integrity check, other
 than those old ones from gpg before 2.1; it says how gpg can still get
-the key out of one.
+the key out of one. Nor will it use a file that isn't encrypted with a
+passphrase alone: gpg would decrypt one that is also encrypted to a
+public key with your private key, and copy out one that isn't encrypted
+at all, whatever passphrase you typed.
 
 `ttp -R` re-encrypts every key at once, and is how to change your
 passphrase. Keys saved by older versions of `ttp` may each have their
