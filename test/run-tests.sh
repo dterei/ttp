@@ -2490,15 +2490,18 @@ if mkfifo "$tmp/fifo" 2> /dev/null; then
         sleep 0.1 2> /dev/null || sleep 1
     done
     sleep 1
-    kill -TERM "$pid" 2> /dev/null
     # It should go at once.  If the tests were started with the signal
-    # ignored it never will, so don't wait for it for ever.
-    for ((i = 0; i < 50; i++)); do
-        kill -0 "$pid" 2> /dev/null || break
-        sleep 0.1 2> /dev/null || sleep 1
-    done
-    kill -KILL "$pid" 2> /dev/null
-    wait "$pid" 2> /dev/null
+    # ignored it never will, so don't wait for it for ever.  (Older bash
+    # says on stderr that the job was terminated.)
+    {
+        kill -TERM "$pid"
+        for ((i = 0; i < 50; i++)); do
+            kill -0 "$pid" || break
+            sleep 0.1 || sleep 1
+        done
+        kill -KILL "$pid"
+        wait "$pid"
+    } 2> /dev/null
     check "a prompt stopped by a signal: killed by it" 143 "$?"
     exec 9>&-
     check "a prompt stopped by a signal: the terminal is put back as it was" "-g"$'\n'"saved-state" \
