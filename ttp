@@ -992,7 +992,8 @@ key_kind() {
     # CAST5 and Blowfish, numbers 1 to 4).  Asking for one of them too
     # means a file that was saved with a check can't be turned into one
     # that seems never to have had it: a key file names its cipher, and
-    # naming another makes it undecryptable.
+    # naming another makes it undecryptable.  Nor does adding a packet 9
+    # to a file make it one: it has its packet 18 still.
     case "$tags" in
         *" 18 "*) ;;
         *" 9 "*)

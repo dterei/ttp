@@ -1041,7 +1041,30 @@ run -x cast5
 check "changed file with an old cipher and an integrity check: exit status" 1 "$rc"
 check_contains "changed file with an old cipher and an integrity check: gpg's reason" \
     "encrypted message has been manipulated" "$out"
+# Nor does it become a legacy key by having a packet with no integrity
+# check added after the one that has it.
+printf '\311\014\001\002\003\004\005\006\007\010\011\012\013\014' >> "$tmp/config/ttp/cast5.gpg"
+check_kind "the same file with a packet that has no integrity check added: not a legacy key" old \
+    "$tmp/config/ttp/cast5.gpg"
+run -x cast5
+check "the same file with a packet that has no integrity check added: exit status" 1 "$rc"
 rm -f "$tmp/config/ttp/cast5.gpg"
+
+# A key file in gpg's newer form (OCB), which gpg 2.3 and later can
+# write when told to.  Its data packet is neither of the two above, and
+# has an integrity check of its own: such a key is used like any other.
+if printf '%s\n' "$key" | "$real_gpg" --batch --pinentry-mode loopback --passphrase test-passphrase \
+        -q --force-ocb -c -o "$tmp/config/ttp/ocb.gpg" 2> /dev/null; then
+    check_kind "key file in gpg's newer form: kind" old "$tmp/config/ttp/ocb.gpg"
+    run -x ocb
+    check "key file in gpg's newer form: gives a code" "0 6" \
+        "$rc $(printf '%s\n' "$out" | tail -n 1 | tr -d '\n' | wc -c | tr -d ' ')"
+    runt 'test-passphrase\n' -xr ocb
+    check_kind "key file in gpg's newer form: -xr makes it current" current "$tmp/config/ttp/ocb.gpg"
+else
+    echo "  (this gpg can't write its newer form; skipping the test of such a key file)"
+fi
+rm -f "$tmp/config/ttp/ocb.gpg"
 
 # A file that isn't a key at all: the passphrase is not what's wrong.
 echo "not a key" > "$tmp/config/ttp/junk.gpg"
