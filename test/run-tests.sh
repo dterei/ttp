@@ -329,11 +329,12 @@ for param in algorithm digits period; do
 done
 
 # Nor can what it repeats be made into control characters by an echo
-# set, in the environment, to act on backslashes.
+# set, in the environment, to act on backslashes.  (BASHOPTS came with
+# bash 4.1, and is given with env because bash won't assign to it.)
 for param in algorithm digits period; do
     # shellcheck disable=SC2016
     out=$(printf '%s\n' "otpauth://totp/a?secret=$key&$param="'\033[2JX\c' \
-        | BASHOPTS=xpg_echo "$BASH" -c 'source "$1"; totp 30' ttp "$ttp" 2>&1)
+        | env BASHOPTS=xpg_echo "$BASH" -c 'source "$1"; totp 30' ttp "$ttp" 2>&1)
     check_contains "backslashes in a bad $param are printed as they are" ': \033[2JX\c' "$out"
 done
 
@@ -1769,6 +1770,8 @@ cimport -xC "" "" pass-imp pass-imp < <(printf '%s\n' "$github_me" "${export_two
 check "-xC with an export that was cut short: exit status" 1 "$rc"
 check_contains "-xC with an export that was cut short: message" "bad Google Authenticator export" "$out"
 check_contains "-xC with an export that was cut short: says nothing was imported" "nothing was imported" "$out"
+check "-xC with an export that was cut short, piped in: doesn't say to pipe it in" no \
+    "$(printf '%s\n' "$out" | grep -q 'pipe it in' && echo yes || echo no)"
 check "-xC with an export that was cut short: asks nothing" no \
     "$(printf '%s\n' "$out" | grep -q 'Import ' && echo yes || echo no)"
 check "-xC with an export that was cut short: no files" "" "$(ckeys)"
@@ -2339,8 +2342,8 @@ check "gpg is run in the C locale to decrypt" C "$(cat "$tmp/gpg-locale")"
 
 # A shell option in the environment doesn't change what ttp's patterns
 # match: with this one, -c would be taken for -C.  (BASHOPTS came with
-# bash 4.1.)
-out=$(BASHOPTS=nocasematch "$BASH" -c "$ttp_main" ttp "$ttp" "$tmp/tty" -xc cased 2>&1 <<< "$key")
+# bash 4.1, and is given with env because bash won't assign to it.)
+out=$(env BASHOPTS=nocasematch "$BASH" -c "$ttp_main" ttp "$ttp" "$tmp/tty" -xc cased 2>&1 <<< "$key")
 check "with nocasematch in the environment, -xc is still -xc" "0 yes" \
     "$? $(test -f "$tmp/config/ttp/cased.gpg" && echo yes || echo no)"
 rm -f "$tmp/config/ttp/cased.gpg"
@@ -2416,6 +2419,13 @@ if command -v python3 > /dev/null; then
     check_contains "-xC typed at a terminal: an empty line ends the URIs" "Import GitHub:me as github? (Y/n/other name) " "$out"
     check_contains "-xC typed at a terminal: the answer is read" "Nothing to import." "$out"
     check_contains "-xC typed at a terminal: exit status" "[exit 0]" "$out"
+
+    # An export that was cut short when pasted: ttp says to pipe it in.
+    on_terminal -t 'then an empty line:' "${export_two_raw:0:120}" -t "${export_two_raw:100:20}" '' \
+        -- "$BASH" "$ttp" -xC
+    check_contains "-xC, a cut export typed at a terminal: says to pipe it in" \
+        "nothing was imported; if a long line was cut short when pasted, pipe it in instead" "$out"
+    check_contains "-xC, a cut export typed at a terminal: exit status" "[exit 1]" "$out"
 
     # With the URIs piped in, the questions still go to the terminal,
     # also when stderr doesn't.
