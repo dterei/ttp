@@ -1215,7 +1215,8 @@ plain_key() {
 # made_of NAME...: print these packets one after another, to make up a
 # file.  Only gpg's listing of such a file is read, so its data can be
 # anything.
-#   pass     a passphrase packet that names AES256
+#   pass     a passphrase packet that names AES256, under the head
+#            that gpg gives one (byte 0x8c)
 #   data     encrypted data with an integrity check (packet 18)
 #   newdata  encrypted data in gpg's newer form (packet 20): its four
 #            bytes of settings and 47 more, as gpg calls a packet 20
@@ -1231,7 +1232,7 @@ made_of() {
     local name
     for name in "$@"; do
         case $name in
-            pass) printf '\303\015\004\011\003\002\241\242\243\244\245\246\247\250\140' ;;
+            pass) printf '\214\015\004\011\003\002\241\242\243\244\245\246\247\250\140' ;;
             data) printf '\322\014\001\002\003\004\005\006\007\010\011\012\013\014' ;;
             newdata) printf '\324\063\001\011\002\020%047d' 0 ;;
             olddata) printf '\311\014\001\002\003\004\005\006\007\010\011\012\013\014' ;;
@@ -1576,9 +1577,75 @@ rm -f "$tmp/config/ttp/ocb.gpg"
 # can decrypt such a key file, but don't pass over its data when they
 # only list the file: they read on inside the data, and list what they
 # make of that as more packets.  Nothing comes after a packet that ends
-# where the file ends, so ttp reads a listing no further than such a
-# packet 20.  First with listings as those versions would give them,
-# written out here, of files made up by hand.
+# where the file ends, so where a packet 20 follows the passphrase
+# packet and ends the file, ttp reads the listing no further.
+#
+# A stand-in has this gpg list a file as those versions do.  It gives
+# gpg a copy of the file in which the length of the first packet 20 is
+# four, the bytes of its settings, so that gpg reads on after them, and
+# it puts the real length back in the listing.
+mkdir -p "$tmp/gpg22listbin"
+cat > "$tmp/gpg22listbin/gpg" <<EOF
+#!/bin/sh
+case " \$* " in
+    *" --list-packets "*)
+        for file do :; done
+        found=\$("$real_gpg" --batch --list-only --list-packets "\$file" 2> /dev/null |
+            sed -n 's/^# off=\\([0-9]*\\) ctb=d4 tag=20 hlen=2 plen=\\([0-9]*\\) new-ctb\$/\\1 \\2/p' |
+            sed -n 1p)
+        if test -n "\$found"; then
+            at=\${found% *}
+            length=\${found#* }
+            {
+                dd if="\$file" bs=1 count=\$((at + 1)) 2> /dev/null
+                printf '\\004'
+                dd if="\$file" bs=1 skip=\$((at + 2)) 2> /dev/null
+            } > "$tmp/gpg22listbin/cut.gpg"
+            "$real_gpg" --batch --list-only --list-packets "$tmp/gpg22listbin/cut.gpg" 2> /dev/null |
+                sed "s/^\\(# off=\$at ctb=d4 tag=20 hlen=2 plen=\\)4 /\\1\$length /"
+            exit 0
+        fi
+        ;;
+esac
+exec "$real_gpg" "\$@"
+EOF
+chmod +x "$tmp/gpg22listbin/gpg"
+# First a file made up by hand, so that what gpg makes of its data is
+# known: the data is its four bytes of settings, a passphrase packet
+# with ttp's own settings, and a key that isn't encrypted.  The file is
+# 68 bytes: 15 of its own passphrase packet, a head of 2, and 51.  ttp
+# counts them, so among them are the bytes that bash's read doesn't
+# take as they come: a null byte, a newline, a backslash, and the two
+# that bash marks text of its own with.
+newer_made() {
+    made_of pass
+    printf '\324\063\001\011\002\020'
+    printf '\303\015\004\011\003\012\261\262\263\264\265\266\267\270\377'
+    printf '\313\036b\000\000\000\000\000\000\012\134\001\177\377%018d' 0
+}
+newer_made > "$tmp/made.gpg"
+check_kind "made-up key file in gpg's newer form: kind" old "$tmp/made.gpg"
+check "the same, listed as gpg 2.2 lists it: two more packets" "3 20 3 11 " \
+    "$(numbers_in "$tmp/made.gpg" "$tmp/gpg22listbin/gpg")"
+# What is listed after the packet isn't taken for the file's settings
+# either: those would make a current key of it.
+check "the same, listed as gpg 2.2 lists it: a key file, with its own settings" old \
+    "$(gpgcmd=$tmp/gpg22listbin/gpg key_kind "$tmp/made.gpg")"
+{
+    newer_made
+    printf x
+} > "$tmp/made.gpg"
+check "the same with a byte after the packet, listed as gpg 2.2 lists it: foreign" foreign \
+    "$(gpgcmd=$tmp/gpg22listbin/gpg key_kind "$tmp/made.gpg")"
+# Only a file's second packet is looked at.  A file can hold thousands
+# of packets, and counting its bytes for each would take a minute: this
+# one has three packet 20s, and ttp looks once.  (bash shows each
+# command that it runs here, among them each call of packet_ends_file.)
+made_of pass newdata newdata newdata > "$tmp/made.gpg"
+check "a file with several packet 20s: only the first is looked at" "1 foreign" \
+    "$( (set -x; key_kind "$tmp/made.gpg" > /dev/null) 2>&1 | grep -c ' packet_ends_file ') $(key_kind "$tmp/made.gpg")"
+# The rest can't be had from a gpg here, so a second stand-in gives
+# listings that are written out.
 # gpg_listing DIR: make $tmp/DIR/gpg, a gpg that gives what is on stdin
 # now as its listing of any file's packets.
 gpg_listing() {
@@ -1596,107 +1663,78 @@ exec "$real_gpg" "\$@"
 EOF
     chmod +x "$tmp/$1/gpg"
 }
-# reading_on AT HEAD LENGTH [NUMBER]: such a listing, of a passphrase
-# packet and then a packet 20 (or NUMBER) that starts at byte AT, with a
-# head of HEAD bytes and LENGTH bytes after it; and then of what gpg
-# might make of bytes inside that packet: a passphrase packet with
-# ttp's own settings, and a key that isn't encrypted.
+# reading_on AT HEAD LENGTH [NUMBER]: a listing of a passphrase packet
+# and then a packet 20 (or NUMBER) that starts at byte AT, with a head
+# of HEAD bytes and LENGTH bytes after it; and then of two packets that
+# start inside it, as in the made-up file.
 reading_on() {
     printf '%s\n' \
-        "# off=0 ctb=c3 tag=3 hlen=2 plen=13 new-ctb" \
+        "# off=0 ctb=8c tag=3 hlen=2 plen=13" \
         ":symkey enc packet: version 4, cipher 9, aead 0, s2k 3, hash 2" \
         $'\tsalt A1A2A3A4A5A6A7A8, count 65536 (96)' \
-        "# off=$1 ctb=d4 tag=${4:-20} hlen=$2 plen=$3 new-ctb" \
-        ":aead encrypted packet: cipher=9 aead=2 cb=16" \
-        $'\t'"length: $3" \
+        "# off=$1 ctb=d4 tag=${4:-20} hlen=$2 plen=$3 new-ctb"
+    if test "${4:-20}" = 20; then
+        printf '%s\n' ":aead encrypted packet: cipher=9 aead=2 cb=16" $'\t'"length: $3"
+    else
+        printf '%s\n' ":encrypted data packet:" $'\t'"length: $3" $'\tmdc_method: 2'
+    fi
+    printf '%s\n' \
         "# off=$(($1 + $2 + 4)) ctb=c3 tag=3 hlen=2 plen=13 new-ctb" \
         ":symkey enc packet: version 4, cipher 9, aead 0, s2k 3, hash 10" \
         $'\tsalt B1B2B3B4B5B6B7B8, count 65011712 (255)' \
-        "# off=$(($1 + $2 + 19)) ctb=cb tag=11 hlen=2 plen=24 new-ctb" \
+        "# off=$(($1 + $2 + 19)) ctb=cb tag=11 hlen=2 plen=30 new-ctb" \
         ":literal data packet:" \
         $'\tmode b (62), created 0, name="",' \
-        $'\traw data: 18 bytes'
+        $'\traw data: 24 bytes'
 }
 # listed_kind: what ttp makes of $tmp/made.gpg with that gpg.
 listed_kind() {
     gpgcmd=$tmp/gpglistbin/gpg key_kind "$tmp/made.gpg"
 }
-# The file is 68 bytes: 15 of the passphrase packet, a head of 2, and
-# 51.  ttp counts them, so among them are the bytes that bash's read
-# does not take as they come: a null byte, a newline, a backslash, and
-# the two that bash marks text of its own with.
-newer_made() {
-    made_of pass
-    printf '\324\063\001\011\002\020\000\012\134\001\177\377%041d' 0
-}
+# The listing that the first stand-in gave of the made-up file is the
+# one written out here.
 newer_made > "$tmp/made.gpg"
-check "made-up key file in gpg's newer form: gpg lists its two packets" "3 20 " "$(numbers_in "$tmp/made.gpg")"
 reading_on 15 2 51 | gpg_listing gpglistbin
-check "the same, listed as gpg 2.2 lists it: more packets are listed" "3 20 3 11 " \
-    "$(numbers_in "$tmp/made.gpg" "$tmp/gpglistbin/gpg")"
-# What is listed after the packet isn't taken for the file's settings
-# either: those would make a current key of it.
-check "the same, listed as gpg 2.2 lists it: a key file, with its own settings" old "$(listed_kind)"
-{
-    newer_made
-    printf x
-} > "$tmp/made.gpg"
-check "the same listing of a file with a byte after the packet: foreign" foreign "$(listed_kind)"
-newer_made > "$tmp/made.gpg"
-for length in 50 52; do
-    reading_on 15 2 "$length" | gpg_listing gpglistbin
-    check "the same file, listed with a packet 20 of $length bytes, which doesn't end where the file does: foreign" \
-        foreign "$(listed_kind)"
-done
+check "the made-up file's listing, written out: as gpg 2.2 would list it" \
+    "$("$tmp/gpg22listbin/gpg" --batch --list-only --list-packets "$tmp/made.gpg" | grep '^# off=')" \
+    "$("$tmp/gpglistbin/gpg" --batch --list-only --list-packets "$tmp/made.gpg" | grep '^# off=')"
+check "the made-up file's listing, written out: a key file" old "$(listed_kind)"
+# A packet 20 that is said to end past the end of the file.
+reading_on 15 2 52 | gpg_listing gpglistbin
+check "the same file, listed with a packet 20 that is a byte longer than the file has: foreign" \
+    foreign "$(listed_kind)"
 # gpg passes over the data of the older packets, so nothing after one
 # of those is left out.
 made_of pass data > "$tmp/made.gpg"
 reading_on 15 2 12 18 | gpg_listing gpglistbin
 check "a listing that went on like that after a packet 18: foreign" foreign "$(listed_kind)"
+# The places that gpg lists are places in the file only where gpg reads
+# the file as it is.  Of an armored file it lists what is inside the
+# armor, and a packet 20 in there can be given a length that would end
+# it just where the armored file ends, with more inside it.  So ttp
+# looks only at a file that begins as gpg begins a key file.  This one
+# begins as armor does, and has the 68 bytes of the first listing.
+printf -- '-----BEGIN PGP MESSAGE-----\n\n%038d\n' 0 > "$tmp/made.gpg"
+reading_on 15 2 51 | gpg_listing gpglistbin
+check "the first listing, of a file of that size that begins as armor does: foreign" "68 foreign" \
+    "$(wc -c < "$tmp/made.gpg" | tr -d ' ') $(listed_kind)"
 # ttp doesn't count the bytes of a file that is far too long for a key.
 {
     made_of pass
-    printf '%010001d' 0
+    printf '%010005d' 0
 } > "$tmp/made.gpg"
-reading_on 15 2 9999 | gpg_listing gpglistbin
-check "a packet 20 of 9999 bytes, listed as gpg 2.2 lists it: a key file" old "$(listed_kind)"
+reading_on 15 6 9999 | gpg_listing gpglistbin
+check "a packet 20 of 9999 bytes, in a listing that reads on: a key file" old "$(listed_kind)"
 {
     made_of pass
-    printf '%010002d' 0
+    printf '%010006d' 0
 } > "$tmp/made.gpg"
-reading_on 15 2 10000 | gpg_listing gpglistbin
-check "a packet 20 of 10000 bytes, listed as gpg 2.2 lists it: not looked at" foreign "$(listed_kind)"
-# And a real key file, listed by this gpg as those versions list one.
-# The stand-in gives gpg a copy of the file in which the length of the
-# data packet is four, the bytes of its settings, so that gpg reads on
-# after them as those versions do, and it puts the real length back in
-# the listing.  What gpg makes of the data differs from file to file,
-# and of about one file in thirty it makes nothing: a file of which
-# more than its two packets are listed is looked for.
+reading_on 15 6 10000 | gpg_listing gpglistbin
+check "a packet 20 of 10000 bytes, in a listing that reads on: not looked at" foreign "$(listed_kind)"
+# And a real key file.  What gpg makes of its data differs from file to
+# file, and of about one file in thirty it makes nothing: a file of
+# which more than its two packets are listed is looked for.
 if test -n "$newer_form"; then
-    mkdir -p "$tmp/gpg22listbin"
-    cat > "$tmp/gpg22listbin/gpg" <<EOF
-#!/bin/sh
-case " \$* " in
-    *" --list-packets "*)
-        for file do :; done
-        set -- \$("$real_gpg" --batch --list-only --list-packets "\$file" 2> /dev/null |
-            sed -n 's/^# off=\\([0-9]*\\) ctb=d4 tag=20 hlen=2 plen=\\([0-9]*\\) new-ctb\$/\\1 \\2/p')
-        if test \$# -eq 2; then
-            {
-                dd if="\$file" bs=1 count=\$((\$1 + 1)) 2> /dev/null
-                printf '\\004'
-                dd if="\$file" bs=1 skip=\$((\$1 + 2)) 2> /dev/null
-            } > "$tmp/gpg22listbin/cut.gpg"
-            "$real_gpg" --batch --list-only --list-packets "$tmp/gpg22listbin/cut.gpg" 2> /dev/null |
-                sed "s/^\\(# off=\$1 ctb=d4 tag=20 hlen=2 plen=\\)4 /\\1\$2 /"
-            exit 0
-        fi
-        ;;
-esac
-exec "$real_gpg" "\$@"
-EOF
-    chmod +x "$tmp/gpg22listbin/gpg"
     numbers=
     for try in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
         rm -f "$tmp/config/ttp/ocb.gpg"

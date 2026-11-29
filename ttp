@@ -982,8 +982,12 @@ gk() {
 
 # packet_ends_file FILE LINE: whether the packet that LINE heads, in
 # gpg's listing of FILE, ends where FILE ends.  LINE gives the packet's
-# place in the file and its length.  A packet of 10000 bytes or more is
-# not looked at: a key file's are a few hundred at most.
+# place and its length.  Those are places in the file only where gpg
+# reads the file as it is: of a file that it takes for an armored one
+# it lists what is inside the armor.  gpg reads as it is a file whose
+# first byte is 0x8c, the head that it gives a passphrase packet
+# itself, so no other file is looked at.  Nor is a packet of 10000
+# bytes or more: a key file's are a few hundred at most.
 packet_ends_file() {
     local at head len end size=0 REPLY
     at=${2#"# off="}
@@ -1002,6 +1006,9 @@ packet_ends_file() {
     # null byte as the end of what it reads, any other as what it
     # read), and no further than the first byte after the packet.
     while ((size <= end)) && read -r -d '' -n 1; do
+        if ((size == 0)) && test "$REPLY" != $'\214'; then
+            return 1
+        fi
         size=$((size + 1))
     done 2> /dev/null < "$1"
     test "$size" -eq "$end"
@@ -1015,7 +1022,7 @@ packet_ends_file() {
 # open a "foreign" one, which isn't made up as a key file is.  Prints
 # nothing for a file in which gpg lists no packets.
 key_kind() {
-    local packets line tag tags=' ' keyed='' legacy=1 seen=''
+    local packets line tag tags=' ' count=0 keyed='' legacy=1
     packets=$("$gpgcmd" --batch --list-only --list-packets "$1" 2> /dev/null < /dev/null)
     # gpg heads each packet with a line that gives its number, the
     # "tag": 3 is a passphrase packet, and encrypted data is 9 with no
@@ -1023,20 +1030,26 @@ key_kind() {
     # the check of a packet 18.)  A line that starts with the packet's
     # kind follows; text from inside a packet never starts a line.
     while IFS= read -r line; do
-        seen+=$line$'\n'
         case "$line" in
             "# off="*" tag="*)
+                count=$((count + 1))
                 tag=${line#*" tag="}
-                tag=${tag%%[!0123456789]*}
-                tags+="$tag "
+                tags+="${tag%%[!0123456789]*} "
                 # Some versions of gpg (2.2.21 to 2.2.27 at least, and
                 # 2.3.0 to 2.3.2) don't pass over the data of a packet
-                # 20 in a file that they only list: they read on
-                # inside it, and list what they make of that as more
-                # packets.  After a packet that ends where the file
-                # ends there are none, whatever gpg lists, so the
-                # listing is read no further than such a packet 20.
-                if test "$tag" = 20 && packet_ends_file "$1" "$line"; then
+                # 20 in a file that they only list, and none passes
+                # over the data of one whose version it doesn't know:
+                # they read on inside it, and list what they make of
+                # that as more packets.  After a packet that ends
+                # where the file ends there are none, whatever gpg
+                # lists.  So where a packet 20 follows the passphrase
+                # packet and ends the file, the listing is read no
+                # further, and what it holds from that packet on is
+                # dropped.  Only a file's second packet is looked at:
+                # a file can hold thousands, and its bytes would be
+                # counted for each.
+                if ((count == 2)) && test "$tags" = ' 3 20 ' && packet_ends_file "$1" "$line"; then
+                    packets=${packets%%"$line"*}
                     break
                 fi
                 ;;
@@ -1088,7 +1101,7 @@ key_kind() {
         fi
         return
     fi
-    case "$seen" in
+    case "$packets" in
         *"cipher 9,"*"hash 10"*"count 65011712"*) echo current ;;
         *) echo old ;;
     esac
@@ -1245,8 +1258,10 @@ decrypt_once() {
         # fd 5 takes the key past the capture of gpg's messages.
         err=$(printf '%s\n' "$2" | LC_ALL=C "$gpgcmd" "${decrypt_opts[@]}" -d "$1" 2>&1 >&5)
     } 5>&1 && return 0
-    # The second is how gpg 2.2 says it of a key file that a newer gpg
-    # saved in its newer (OCB) form.
+    # The second is how gpg says it of a key file in its newer (OCB)
+    # form.  (By its source, GnuPG 2.2.27 says neither of such a file:
+    # with that gpg, a wrong passphrase for one is reported as a file
+    # that couldn't be decrypted.)
     case "$err" in
         *"decryption failed: Bad session key"*) return 1 ;;
         *"encrypted session key failed"*) return 1 ;;
