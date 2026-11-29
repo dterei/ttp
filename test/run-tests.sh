@@ -1328,6 +1328,30 @@ for mode in -x -xv -xr -xR -xC -xc; do
     check "$mode without a terminal: message" "$prog: there is no terminal to ask for the passphrase on" "$out"
 done
 check "-xc without a terminal: no file" no "$(test -e "$tmp/rkeys/k9.gpg" && echo yes || echo no)"
+# need_tty looks for the terminal first, so as to say plainly when there
+# is none.  Should the terminal go away after that, each mode still
+# stops when it comes to ask: it doesn't go on with an empty passphrase,
+# or report work it didn't do.
+for mode in -x -xr -xR -xC -xc; do
+    case $mode in
+        -xR|-xC) set -- "$mode" ;;
+        -xc) set -- "$mode" k9 ;;
+        *) set -- "$mode" k1 ;;
+    esac
+    : > "$tmp/gpg-args"
+    # shellcheck disable=SC2317,SC2329
+    out=$(need_tty() { :; }
+          keydir=$tmp/rkeys ttydev=$tmp/no-such-terminal gpgcmd=$tmp/countbin/gpg main "$@" 2>&1 \
+              <<< "otpauth://totp/Gone:me?secret=$key")
+    check "$mode, the terminal gone after it was looked for: exit status" 1 "$?"
+    check "$mode, the terminal gone after it was looked for: no passphrase is tried, nothing is saved" no \
+        "$(grep -q -e ' -d ' -e ' -c ' "$tmp/gpg-args" && echo yes || echo no)"
+    check "$mode, the terminal gone after it was looked for: says no more than that" no \
+        "$(printf '%s\n' "$out" | grep -q -e 'that passphrase' -e Re-encrypted -e Imported && echo yes || echo no)"
+done
+check "-xC and -xc, the terminal gone after it was looked for: no files" "no no" \
+    "$(test -e "$tmp/rkeys/gone.gpg" && echo yes || echo no) $(test -e "$tmp/rkeys/k9.gpg" && echo yes || echo no)"
+
 # In POSIX mode, which POSIXLY_CORRECT in the environment turns on, a
 # redirection that fails can end the shell before it says anything.
 # (Before 5.1, bash in that mode can't read ttp at all.)
