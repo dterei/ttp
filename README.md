@@ -34,12 +34,13 @@ implemented in bash itself.
 | Dependency | Used for |
 | --- | --- |
 | bash | Running `ttp`. |
-| [GnuPG](https://gnupg.org/) (`gpg`) | Encrypting the stored keys with a passphrase. |
+| [GnuPG](https://gnupg.org/) (`gpg`), 2.1 or later | Encrypting the stored keys with a passphrase. |
 | `mkdir` | Creating the key directory. |
-| `mv` | Replacing a key file when re-encrypting it. |
+| `mv`, `rm` | Replacing a key file when saving or re-encrypting it. |
 | `date` | Reading the current time, on bash older than 5.0 only. |
 
-`mkdir`, `mv` and `date` come with every Linux distribution and macOS.
+`mkdir`, `mv`, `rm` and `date` come with every Linux distribution and
+macOS. `ttp` doesn't use gpg-agent.
 
 ### Optional dependencies
 
@@ -50,10 +51,13 @@ implemented in bash itself.
 | `wl-copy` (from [wl-clipboard](https://github.com/bugaevc/wl-clipboard); Linux, Wayland) | Copying the code to the clipboard. | The code is printed, or copied with `xclip`/`xsel` if available. |
 | `xclip` or `xsel` (Linux, X11) | Copying the code to the clipboard. | The code is printed. |
 | `pbcopy` (built into macOS) | Copying the code to the clipboard. | The code is printed. |
-| `zbarimg` (from [zbar](https://github.com/mchehab/zbar)) | `-c`: reading a QR code from the screen (X11 only). | You type in the key. |
+| `zbarimg` (from [zbar](https://github.com/mchehab/zbar)) | `-c` and `-C`: reading QR codes from the screen (X11 only). | You type or paste in the key. |
 | [`qrencode`](https://fukuchi.org/works/qrencode/) | `-v`: showing a key as a QR code. | `-v` doesn't work. |
 | `display` (from [ImageMagick](https://imagemagick.org/)), `xv` or `xloadimage` | `-v`: showing the QR code in a window (X11 only). | The QR code is drawn in the terminal. |
-| `gsettings` (GNOME) | Warning you if GNOME is set to cache your GPG passphrase indefinitely. | The check is skipped. |
+| `sync` | Writing a new key file to disk before it replaces the old one. | A power cut just after saving a key could lose it. |
+| `stty` | Turning the terminal's echo back on if you interrupt a passphrase prompt (bash older than 4.4 doesn't). | You type `stty echo` yourself. |
+
+`sync` and `stty` also come with every Linux distribution and macOS.
 
 ## Using
 
@@ -69,9 +73,16 @@ implemented in bash itself.
 
 Codes are copied to the clipboard you paste from with Ctrl-V (or
 Cmd-V on macOS) when a clipboard tool is available. Adding `x` to a flag
-(`-x`, `-xc`, `-xv`, `-xr`, `-xR`, `-xC`) disables use of X11 and
-Wayland even when they are available: codes are printed, keys are typed
-or pasted in, and QR codes are drawn in the terminal.
+(`-x`, `-xc`, `-xv`, `-xr`, `-xR`, `-xC`) disables use of the clipboard,
+X11 and Wayland even when they are available: codes are printed, keys
+are typed or pasted in, and QR codes are drawn in the terminal. On
+macOS, `ttp` copies codes with `pbcopy` and otherwise works as with
+`x`, whatever X11 programs are installed.
+
+`ttp` asks for your passphrase every time it needs a key: for a code,
+and for `-v`, `-r`, `-R`, `-c` and `-C`. It reads the passphrase itself
+and hands it straight to gpg, so gpg-agent, which can remember
+passphrases, never sees it.
 
 If a code has 5 seconds or less left, `ttp` says so, since a code
 pasted that late can arrive after it has expired. Many sites accept a
@@ -80,14 +91,19 @@ again for the next code.
 
 All your keys share one passphrase. The first key you add asks for it
 twice; after that, `ttp -c` and `ttp -C` ask once and check it opens
-your newest key, so a typo can't save a key you can't open.
+your newest key, so a typo can't save a key you can't open. A mistake
+there gets two more tries.
 
 Keys are encrypted with AES-256, and your passphrase is hashed with
 SHA-512 as many times as gpg allows. Keys saved by older versions of
-`ttp`, or with older gpg, may use weaker settings: `ttp -l`, and getting
-a code, warn about these. `ttp -r` _service_ re-encrypts one with the
-current settings, keeping its passphrase, and only replaces the key file
-once the new one is written.
+`ttp`, or with older gpg, may use weaker settings, and ones saved with
+gpg before 2.1 have no integrity check: `ttp -l`, and getting a code,
+warn about these. `ttp -r` _service_ re-encrypts one with the current
+settings, keeping its passphrase, and only replaces the key file once
+the new one is written.
+
+If a key file has been damaged or changed since it was saved, `ttp` says
+that it couldn't decrypt it, and stops, rather than give a code.
 
 `ttp -R` re-encrypts every key at once, and is how to change your
 passphrase. Keys saved by older versions of `ttp` may each have their
@@ -100,7 +116,7 @@ re-encrypted, are left as they were and listed at the end, and running
 `ttp -R` again is safe.
 
 Service names are used as file names, so they can't contain `/` or
-start with `-` or `.`.
+control characters, or start with `-` or `.`.
 
 A key can be a base32 secret or an `otpauth://totp/` URI, such as the
 ones in QR codes. URIs may set `digits` (1 to 10), `period`, and
@@ -128,7 +144,21 @@ accounts. Run `ttp -C` with the QR codes on screen (this needs X11 and
 `zbarimg`), or paste their `otpauth-migration://` URIs when asked. For
 each account, `ttp` suggests a name made from its issuer, such as
 `github`: press Enter to use it, type another name, or answer `n` to
-skip the account. It then asks for your keys' passphrase, once.
+skip the account. It then asks for your keys' passphrase (twice, if
+these are your first keys).
+
+A terminal only takes so long a line (1024 characters on macOS), and
+the URI of a large export is longer. If `ttp` says an export is bad,
+pipe it in rather than paste it:
+
+    pbpaste | ttp -C                        # macOS
+    wl-paste | ttp -C                       # Linux, Wayland
+    xclip -o -selection clipboard | ttp -C  # Linux, X11
+
+`ttp` imports nothing from an export it can't read, so one that was cut
+short isn't taken for a smaller one. When an export is split over
+several QR codes, `ttp` says which part each one is: import them all
+before removing anything from your phone.
 
 To import a single account, run `ttp -c` _service_ with the QR code on
 screen, and answer `y` when `ttp` asks about that account, or paste the
@@ -136,22 +166,6 @@ code's URI at the key prompt.
 
 Counter-based (HOTP) accounts are skipped, and accounts using MD5 are
 rejected.
-
-## OS X and GPG Tools
-
-Mac OS X users may be using the [GPG Tools](https://gpgtools.org/)
-distribution. For some strange reason, this package doesn't detect
-when you are running in a terminal session without a display (e.g.,
-SSH), so by default, it always launches a GUI for key entry. Which
-makes `ttp` impossible to use over SSH on OS X.
-
-To fix this, you'll want to tell it to uses a curses display for
-passpharse entry:
-
-    export PINENTRY_USER_DATA="USE_CURSES=1"
-
-A good way to decide when to export this variable is by detecting it
-`SSH_CONNECTION` is a non-empty string.
 
 ## Get involved!
 
