@@ -1037,17 +1037,17 @@ key_kind() {
                 tags+="${tag%%[!0123456789]*} "
                 # Some versions of gpg (2.2.21 to 2.2.27 at least, and
                 # 2.3.0 to 2.3.2) don't pass over the data of a packet
-                # 20 in a file that they only list, and none passes
-                # over the data of one whose version it doesn't know:
-                # they read on inside it, and list what they make of
-                # that as more packets.  After a packet that ends
-                # where the file ends there are none, whatever gpg
-                # lists.  So where a packet 20 follows the passphrase
-                # packet and ends the file, the listing is read no
-                # further, and what it holds from that packet on is
-                # dropped.  Only a file's second packet is looked at:
-                # a file can hold thousands, and its bytes would be
-                # counted for each.
+                # 20 in a file that they only list, and none that
+                # knows packet 20 passes over the data of one whose
+                # version it doesn't know: they read on inside it,
+                # and list what they make of that as more packets.
+                # After a packet that ends where the file ends there
+                # are none, whatever gpg lists.  So where a packet 20
+                # follows the passphrase packet and ends the file,
+                # the listing is read no further, and what it holds
+                # from that packet on is dropped.  Only a file's
+                # second packet is looked at: a file can hold
+                # thousands, and its bytes would be counted for each.
                 if ((count == 2)) && test "$tags" = ' 3 20 ' && packet_ends_file "$1" "$line"; then
                     packets=${packets%%"$line"*}
                     break
@@ -1258,10 +1258,13 @@ decrypt_once() {
         # fd 5 takes the key past the capture of gpg's messages.
         err=$(printf '%s\n' "$2" | LC_ALL=C "$gpgcmd" "${decrypt_opts[@]}" -d "$1" 2>&1 >&5)
     } 5>&1 && return 0
-    # The second is how gpg says it of a key file in its newer (OCB)
-    # form.  (By its source, GnuPG 2.2.27 says neither of such a file:
-    # with that gpg, a wrong passphrase for one is reported as a file
-    # that couldn't be decrypted.)
+    # The second is how a gpg 2.2 says it of a key file in gpg's newer
+    # (OCB) form, if it reports the wrong passphrase where it first
+    # meets it, at the file's wrapped key.  (By its source, GnuPG
+    # 2.2.27 doesn't report it there, and what it says later is what
+    # gpg says of a damaged file: with that gpg, a wrong passphrase for
+    # such a key file is reported as a file that couldn't be
+    # decrypted.)
     case "$err" in
         *"decryption failed: Bad session key"*) return 1 ;;
         *"encrypted session key failed"*) return 1 ;;

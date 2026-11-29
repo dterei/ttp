@@ -1611,39 +1611,55 @@ exec "$real_gpg" "\$@"
 EOF
 chmod +x "$tmp/gpg22listbin/gpg"
 # First a file made up by hand, so that what gpg makes of its data is
-# known: the data is its four bytes of settings, a passphrase packet
-# with ttp's own settings, and a key that isn't encrypted.  The file is
-# 68 bytes: 15 of its own passphrase packet, a head of 2, and 51.  ttp
-# counts them, so among them are the bytes that bash's read doesn't
-# take as they come: a null byte, a newline, a backslash, and the two
-# that bash marks text of its own with.
+# known: the data is its four bytes of settings, a second passphrase
+# packet, and a key that isn't encrypted.  The file is 68 bytes: 15 of
+# its own passphrase packet, a head of 2, and 51.  ttp counts them, so
+# among them are the bytes that bash's read doesn't take as they come:
+# a null byte, a newline, a backslash, and the two that bash marks text
+# of its own with.
+# newer_made [own]: print that file.  Its own passphrase packet has
+# weaker settings than ttp's and the one in its data has ttp's; with
+# "own" it is the other way round.
 newer_made() {
-    made_of pass
-    printf '\324\063\001\011\002\020'
-    printf '\303\015\004\011\003\012\261\262\263\264\265\266\267\270\377'
+    if test "$1" = own; then
+        printf '\214\015\004\011\003\012\241\242\243\244\245\246\247\250\377'
+        printf '\324\063\001\011\002\020'
+        printf '\303\015\004\011\003\002\261\262\263\264\265\266\267\270\140'
+    else
+        made_of pass
+        printf '\324\063\001\011\002\020'
+        printf '\303\015\004\011\003\012\261\262\263\264\265\266\267\270\377'
+    fi
     printf '\313\036b\000\000\000\000\000\000\012\134\001\177\377%018d' 0
 }
 newer_made > "$tmp/made.gpg"
 check_kind "made-up key file in gpg's newer form: kind" old "$tmp/made.gpg"
 check "the same, listed as gpg 2.2 lists it: two more packets" "3 20 3 11 " \
     "$(numbers_in "$tmp/made.gpg" "$tmp/gpg22listbin/gpg")"
-# What is listed after the packet isn't taken for the file's settings
-# either: those would make a current key of it.
-check "the same, listed as gpg 2.2 lists it: a key file, with its own settings" old \
+# What is listed after the packet isn't taken for the file's settings:
+# those would make a current key of this file.  And the file's own
+# settings are kept: without them, the second file would be an old key.
+check "the same, listed as gpg 2.2 lists it: a key file, not with the settings listed after it" old \
     "$(gpgcmd=$tmp/gpg22listbin/gpg key_kind "$tmp/made.gpg")"
+newer_made own > "$tmp/made.gpg"
+check_kind "made-up key file in gpg's newer form, with ttp's own settings: kind" current "$tmp/made.gpg"
+check "the same, listed as gpg 2.2 lists it: a key file, with its own settings" "3 20 3 11  current" \
+    "$(numbers_in "$tmp/made.gpg" "$tmp/gpg22listbin/gpg") $(gpgcmd=$tmp/gpg22listbin/gpg key_kind "$tmp/made.gpg")"
 {
     newer_made
     printf x
 } > "$tmp/made.gpg"
-check "the same with a byte after the packet, listed as gpg 2.2 lists it: foreign" foreign \
+check "the first made-up file with a byte after it, listed as gpg 2.2 lists it: foreign" foreign \
     "$(gpgcmd=$tmp/gpg22listbin/gpg key_kind "$tmp/made.gpg")"
 # Only a file's second packet is looked at.  A file can hold thousands
 # of packets, and counting its bytes for each would take a minute: this
 # one has three packet 20s, and ttp looks once.  (bash shows each
-# command that it runs here, among them each call of packet_ends_file.)
+# command that it runs here, among them each call of packet_ends_file;
+# how it shows them is set here, whatever the environment says.)
 made_of pass newdata newdata newdata > "$tmp/made.gpg"
 check "a file with several packet 20s: only the first is looked at" "1 foreign" \
-    "$( (set -x; key_kind "$tmp/made.gpg" > /dev/null) 2>&1 | grep -c ' packet_ends_file ') $(key_kind "$tmp/made.gpg")"
+    "$( (PS4='+ '; unset BASH_XTRACEFD; set -x; key_kind "$tmp/made.gpg" > /dev/null) 2>&1 |
+        grep -c ' packet_ends_file ') $(key_kind "$tmp/made.gpg")"
 # The rest can't be had from a gpg here, so a second stand-in gives
 # listings that are written out.
 # gpg_listing DIR: make $tmp/DIR/gpg, a gpg that gives what is on stdin
@@ -3172,11 +3188,13 @@ fi
 
 # What gpg says when it fails is how ttp tells a wrong passphrase from a
 # file that can't be read, and gpg 2.2 says some of it differently from
-# the gpg these tests run.  This stand-in answers as gpg 2.2 does: to an
-# empty passphrase, to a wrong one for a key file that gpg 2.3 or later
-# saved in its newer form ("ocb-wrong" here), and when it has no way to
-# decrypt a file at all ("no-way").  It also records the locale it is
-# given when it decrypts.
+# the gpg these tests run.  This stand-in answers as gpg 2.2 does to an
+# empty passphrase, and when it has no way to decrypt a file at all
+# ("no-way").  To "ocb-wrong" it answers as a gpg 2.2 would that
+# reported a wrong passphrase for a key file in gpg's newer form where
+# it first meets it, at the file's wrapped key.  (By its source, 2.2.27
+# doesn't report it there: see decrypt_once in ttp.)  It also records
+# the locale it is given when it decrypts.
 mkdir -p "$tmp/gpg22bin" "$tmp/gpg22"
 cat > "$tmp/gpg22bin/gpg" <<EOF
 #!/bin/sh
