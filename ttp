@@ -796,8 +796,9 @@ utf8_char() {
     else
         return
     fi
+    # (A byte past the end of the array counts as 0 here.)
     for ((j = 1; j < len; j++)); do
-        if ((i + j >= ${#bytes[@]} || bytes[i+j] < 128 || bytes[i+j] > 191)); then
+        if ((bytes[i+j] < 128 || bytes[i+j] > 191)); then
             len=0
             return
         fi
@@ -958,8 +959,8 @@ key_kind() {
         *) return ;;
     esac
     # gpg heads each packet with a line that gives its number, the
-    # "tag": encrypted data is 9 with no integrity check, and 18 or 20
-    # with one.  (Not every gpg also names the check of a packet 18.)
+    # "tag": encrypted data is 9 with no integrity check, and 18 with
+    # one.  (Not every gpg also names the check of a packet 18.)
     while IFS= read -r line; do
         case "$line" in
             "# off="*" tag="*)
@@ -974,7 +975,7 @@ key_kind() {
     # that seems never to have had it: a key file names its cipher, and
     # naming another makes it undecryptable.
     case "$tags" in
-        *" 18 "*|*" 20 "*) ;;
+        *" 18 "*) ;;
         *" 9 "*)
             case "$packets" in
                 *":symkey enc packet:"*"cipher "[1234]","*) echo legacy ;;

@@ -609,11 +609,15 @@ check "name_from: a character that just fits is kept" "${long:0:62}"$'\303\251' 
 check "name_from: no dash is left at the cut" "${long:0:63}" "$(name_from "${long:0:63} $long")"
 # A name is UTF-8 and nothing else: on macOS a file can't be called
 # anything else.  A byte that is not part of a character becomes a dash:
-# here a lone byte, the start of a character with no end, a longer
-# spelling of a shorter character, half of a UTF-16 pair, and a number
-# past the last character.  A four-byte character is kept.
-check "name_from: bytes that aren't UTF-8 become dashes" $'a-b-c-d-e-f\360\237\230\200g' \
-    "$(name_from $'a\233b\342\202c\340\200\200d\355\240\200e\364\220\200\200f\360\237\230\200g\303')"
+# here a lone byte, the start of a character with no end, longer
+# spellings of shorter characters (in three, four and two bytes), half
+# of a UTF-16 pair, numbers past the last character, and at the end the
+# start of a character with nothing after it, or with another start
+# after it.  A four-byte character, and the last characters of all, are
+# kept.
+check "name_from: bytes that aren't UTF-8 become dashes" \
+    $'a-b-c-d-e-f\360\237\230\200g-h-i-j-k\364\217\277\277l\337\277m\357\277\277n-\303\251o' \
+    "$(name_from $'a\233b\342\202c\340\200\200d\355\240\200e\364\220\200\200f\360\237\230\200g\360\217\277\277h\300\200i\365\200\200\200j\301\277k\364\217\277\277l\337\277m\357\277\277n\303\303\251o\303')"
 check "name_from: the last character of a label is kept" $'caf\303\251' "$(name_from $'Caf\303\251')"
 for name in $'a\033b' $'a\nb' $'a\tb' $'\177'; do
     check "valid_name: no control characters ($(printable "$name"))" no "$(valid_name "$name" && echo yes || echo no)"
