@@ -1154,9 +1154,11 @@ esac
 "$BASH" "$ttp" -l > /dev/null 2> "$tmp/stderr"
 check "AES file with no integrity check: -l doesn't say to upgrade it" "" "$(cat "$tmp/stderr")"
 # A file with no integrity check is a legacy key whichever of the four
-# old ciphers its passphrase packet names, and with no other.  Only
-# gpg's listing is read for this, so the data here can be anything.
-for cipher in 1 2 4 8 9 10 11 12 13; do
+# old ciphers its passphrase packet names, and with no other: not a
+# newer cipher, and not a number next to the old ones that stands for
+# no cipher gpg has (0, 5 and 6).  Only gpg's listing is read for this,
+# so the data here can be anything.
+for cipher in 0 1 2 4 5 6 8 9 10 11 12 13; do
     # shellcheck disable=SC2059
     printf "\\303\\015\\004\\$(printf '%03o' "$cipher")\\003\\002\\241\\242\\243\\244\\245\\246\\247\\250\\140\\311\\014\\001\\002\\003\\004\\005\\006\\007\\010\\011\\012\\013\\014" > "$tmp/cipher.gpg"
     case $cipher in
@@ -1193,6 +1195,8 @@ check "AES file with no integrity check, wrong passphrase: and no more" no \
 #   plain   a key that isn't encrypted
 #   half    a passphrase packet followed by one
 #   public  a key file with a packet for a public key before it
+#   between a key file's two packets with one for a public key between
+#           them
 #   marker  a legacy key after the packet that old versions of PGP began
 #           with
 #   text    the AES file with no check after a packet whose text reads
@@ -1208,6 +1212,30 @@ plain_key() {
     # shellcheck disable=SC2059
     printf "\\313\\$(printf '%03o' $((7 + ${#key})))b\\000\\000\\000\\000\\000%s\\n" "$key"
 }
+# made_of NAME...: print these packets one after another, to make up a
+# file.  Only gpg's listing of such a file is read, so its data can be
+# anything.
+#   pass     a passphrase packet that names AES256
+#   data     encrypted data with an integrity check (packet 18)
+#   newdata  encrypted data in gpg's newer form (packet 20)
+#   olddata  encrypted data with no integrity check (packet 9)
+#   public   a packet for a public key
+#   marker   the packet that old versions of PGP began with
+#   plain    a key that isn't encrypted
+made_of() {
+    local name
+    for name in "$@"; do
+        case $name in
+            pass) printf '\303\015\004\011\003\002\241\242\243\244\245\246\247\250\140' ;;
+            data) printf '\322\014\001\002\003\004\005\006\007\010\011\012\013\014' ;;
+            newdata) printf '\324\004\001\011\002\020' ;;
+            olddata) printf '\311\014\001\002\003\004\005\006\007\010\011\012\013\014' ;;
+            public) printf '\301\015\003\001\002\003\004\005\006\007\010\001\000\010\377' ;;
+            marker) printf '\312\003PGP' ;;
+            plain) plain_key ;;
+        esac
+    done
+}
 legacy_key "$tmp/legacy.gpg"
 plain_key > "$tmp/config/ttp/foreign-plain.gpg"
 {
@@ -1219,6 +1247,7 @@ plain_key > "$tmp/config/ttp/foreign-plain.gpg"
     printf '\301\015\003\001\002\003\004\005\006\007\010\001\000\010\377'
     cat "$tmp/whole.gpg"
 } > "$tmp/config/ttp/foreign-public.gpg"
+made_of pass public data > "$tmp/config/ttp/foreign-between.gpg"
 {
     printf '\312\003PGP'
     cat "$tmp/legacy.gpg"
@@ -1253,7 +1282,7 @@ dd if="$tmp/legacy.gpg" bs=1 skip=15 2> /dev/null > "$tmp/config/ttp/foreign-dat
 check "foreign key file (two): gpg would decrypt it" "$key" \
     "$(printf 'test-passphrase\n' | "$real_gpg" --batch --pinentry-mode loopback -q --passphrase-fd 0 \
         --ignore-mdc-error -d "$tmp/config/ttp/foreign-two.gpg" 2> /dev/null)"
-for name in plain half public marker text bare data first two more after; do
+for name in plain half public between marker text bare data first two more after; do
     check_kind "foreign key file ($name): kind" foreign "$tmp/config/ttp/foreign-$name.gpg"
     for mode in -x -xv; do
         run $mode "foreign-$name"
@@ -1268,6 +1297,24 @@ for name in plain half public marker text bare data first two more after; do
         esac
     done
 done
+# So is a file made up in any other way of such packets.  The first
+# three here are made up as a key file is, to show that gpg lists these
+# packets as what they are.  The others have a packet between the
+# passphrase packet and the data, a packet after the data, or no data.
+for parts in "pass data" "pass newdata" "pass olddata" \
+        "pass public newdata" "pass public olddata" "pass marker data" "pass pass data" \
+        "pass data data" "pass data newdata" "pass data plain" \
+        "pass olddata olddata" "pass olddata data" "pass olddata plain" \
+        "pass pass"; do
+    case $parts in
+        "pass data"|"pass newdata") want=old ;;
+        "pass olddata") want=unchecked ;;
+        *) want=foreign ;;
+    esac
+    # shellcheck disable=SC2086
+    made_of $parts > "$tmp/made.gpg"
+    check_kind "file made up of the packets $parts: kind" "$want" "$tmp/made.gpg"
+done
 # -r can't upgrade one, so -l doesn't say to; and -r leaves it alone.
 "$BASH" "$ttp" -l > /dev/null 2> "$tmp/stderr"
 check "foreign key files: -l doesn't say to upgrade them" "" "$(cat "$tmp/stderr")"
@@ -1281,7 +1328,28 @@ rm -f "$tmp/config/ttp"/foreign-*.gpg
 # checked against, it doesn't pass any passphrase as the right one: not
 # a key that isn't encrypted, and not the two that gpg makes nothing of
 # and calls a success, a passphrase packet alone and one that comes
-# after data too short to hold anything.
+# after data too short to hold anything.  gpg calls the second a
+# success only when its gpg.conf sets neither cipher-algo nor
+# s2k-digest-algo: with the tests' own, which sets both, gpg 2.4 stops
+# at such a file whatever ttp makes of it.  So these use a gpg whose
+# gpg.conf is empty.
+# gpg_with_conf DIR LINE...: make $tmp/DIR/gpg, a gpg whose gpg.conf
+# holds these lines and no others.
+gpg_with_conf() {
+    local dir=$tmp/$1
+    shift
+    mkdir -p "$dir/home"
+    chmod 700 "$dir/home"
+    printf '%s\n' "$@" > "$dir/home/gpg.conf"
+    cat > "$dir/gpg" <<EOF
+#!/bin/sh
+GNUPGHOME="$dir/home"
+export GNUPGHOME
+exec "$real_gpg" "\$@"
+EOF
+    chmod +x "$dir/gpg"
+}
+gpg_with_conf gpgplainbin
 mkdir -p "$tmp/foreign"
 cp "$tmp/whole.gpg" "$tmp/foreign/real.gpg"
 touch -t 200001010000 "$tmp/foreign/real.gpg"
@@ -1300,7 +1368,7 @@ for name in plain bare short; do
             ;;
     esac > "$tmp/foreign/planted.gpg"
     printf '%s\n' any-passphrase any-passphrase any-passphrase > "$tmp/answers"
-    out=$(keydir=$tmp/foreign ttydev=$tmp/answers main -xc new 2>&1 <<< "$key")
+    out=$(keydir=$tmp/foreign ttydev=$tmp/answers gpgcmd=$tmp/gpgplainbin/gpg main -xc new 2>&1 <<< "$key")
     check "-xc when the newest key file is foreign ($name): exit status" 1 "$?"
     check_contains "-xc when the newest key file is foreign ($name): message" \
         "couldn't decrypt planted's key, your newest, to check the passphrase" "$out"
@@ -1444,18 +1512,16 @@ rm -f "$tmp/config/ttp/ocb.gpg"
 # kept.  First a stand-in gpg, which writes another file in place of an
 # encrypted key: one with no integrity check, then a foreign one.
 mkdir -p "$tmp/badencbin"
-# shellcheck disable=SC2059
-printf '\303\015\004\011\003\002\241\242\243\244\245\246\247\250\140\311\014\001\002\003\004\005\006\007\010\011\012\013\014' > "$tmp/bad-nocheck"
-plain_key > "$tmp/bad-foreign"
-cp "$tmp/config/ttp/demo.gpg" "$tmp/demo.backup"
-for name in nocheck foreign; do
+# gpg_saving FILE: make $tmp/badencbin/gpg, a gpg that saves FILE in
+# place of the key it is given to encrypt.
+gpg_saving() {
     cat > "$tmp/badencbin/gpg" <<EOF
 #!/bin/sh
 case " \$* " in
     *" -c "*)
         cat > /dev/null
         while test \$# -gt 1; do
-            test "\$1" != -o || cat "$tmp/bad-$name" > "\$2"
+            test "\$1" != -o || cat "$1" > "\$2"
             shift
         done
         exit 0
@@ -1464,6 +1530,12 @@ esac
 exec "$real_gpg" "\$@"
 EOF
     chmod +x "$tmp/badencbin/gpg"
+}
+made_of pass olddata > "$tmp/bad-nocheck"
+plain_key > "$tmp/bad-foreign"
+cp "$tmp/config/ttp/demo.gpg" "$tmp/demo.backup"
+for name in nocheck foreign; do
+    gpg_saving "$tmp/bad-$name"
     for mode in -xc -xr; do
         case $mode in
             -xc) target=unsaved ;;
@@ -1481,30 +1553,25 @@ EOF
     done
 done
 # Then the real gpg, with rfc2440 in its gpg.conf.  Whatever this gpg
-# makes of that, a key that ttp saves is one that it opens.
-mkdir -p "$tmp/gnupg2440" "$tmp/gpg2440bin" "$tmp/keys2440"
-chmod 700 "$tmp/gnupg2440"
-echo rfc2440 > "$tmp/gnupg2440/gpg.conf"
-cat > "$tmp/gpg2440bin/gpg" <<EOF
-#!/bin/sh
-GNUPGHOME="$tmp/gnupg2440"
-export GNUPGHOME
-exec "$real_gpg" "\$@"
-EOF
-chmod +x "$tmp/gpg2440bin/gpg"
+# makes of that, a key that ttp saves is one that it opens.  (Two checks
+# are made either way, so that the count of checks doesn't depend on it.)
+gpg_with_conf gpg2440bin rfc2440
+mkdir -p "$tmp/keys2440"
 printf '%s\n' test-passphrase test-passphrase > "$tmp/answers"
 out=$(keydir=$tmp/keys2440 ttydev=$tmp/answers gpgcmd=$tmp/gpg2440bin/gpg main -xc demo 2>&1 <<< "$key")
 if test $? -eq 0; then
+    want=demo.gpg
     printf 'test-passphrase\n' > "$tmp/answers"
     out=$(keydir=$tmp/keys2440 ttydev=$tmp/answers gpgcmd=$tmp/gpg2440bin/gpg main -x demo 2>&1)
     check "-xc with rfc2440 in gpg.conf: the key that was saved opens" "0 6" \
         "$? $(printf '%s\n' "$out" | quiet | tail -n 1 | tr -d '\n' | wc -c | tr -d ' ')"
 else
+    want=
     check_contains "-xc with rfc2440 in gpg.conf: says why no key was saved" \
         "gpg didn't save the key in a form that $prog opens, so it isn't kept" "$out"
-    # shellcheck disable=SC2012
-    check "-xc with rfc2440 in gpg.conf: nothing is left behind" "" "$(ls -A "$tmp/keys2440")"
 fi
+# shellcheck disable=SC2012
+check "-xc with rfc2440 in gpg.conf: nothing else is left behind" "$want" "$(ls -A "$tmp/keys2440")"
 # A key that gpg saved is kept whenever ttp would open it again: also
 # when this gpg's listing doesn't show that it was saved with the
 # current settings, or shows nothing at all.
@@ -1521,6 +1588,50 @@ for name in old none; do
         current "$tmp/config/ttp/kept.gpg"
     rm -f "$tmp/config/ttp/kept.gpg"
 done
+# So is a legacy key, which ttp opens too.  No gpg saves one when asked
+# for what ttp asks for, so the stand-in above does.
+gpg_saving "$tmp/legacy.gpg"
+printf 'test-passphrase\n' > "$tmp/answers"
+out=$(keydir=$tmp/config/ttp ttydev=$tmp/answers gpgcmd=$tmp/badencbin/gpg main -xc kept 2>&1 <<< "$key")
+check "-xc when gpg saves a legacy key: the key is kept" "0 legacy" "$? $(key_kind "$tmp/config/ttp/kept.gpg")"
+rm -f "$tmp/config/ttp/kept.gpg"
+
+# What ttp prints is its questions and what it has done.  Whatever else
+# it has to say goes to stderr, and the codes that it works out to see
+# whether a key is a valid one go nowhere.  The tests above read the two
+# together; here they are apart, wherever a key is saved.
+mkdir -p "$tmp/apart"
+cp "$tmp/config/ttp/demo.gpg" "$tmp/apart/first.gpg"
+touch -t 200001010000 "$tmp/apart/first.gpg"
+# apart GPG ANSWERS ARGS...: run ttp with $tmp/apart as its key
+# directory and GPG as its gpg, typing ANSWERS (with \n escapes) at its
+# prompts.  Print its exit status and what it printed.
+apart() {
+    local gpg=$1 printed
+    printf '%b' "$2" > "$tmp/answers"
+    shift 2
+    printed=$(keydir=$tmp/apart ttydev=$tmp/answers gpgcmd=$gpg main "$@" 2> /dev/null)
+    printf '%s %s\n' "$?" "$printed"
+}
+question="Enter Base32-encoded authenticator key: "
+check "-xc with a key there already: prints its question and no more" "0 $question" \
+    "$(apart "$real_gpg" 'test-passphrase\n' -xc second <<< "$key")"
+rm -f "$tmp/apart/second.gpg"
+echo "NOT!VALID" | "$real_gpg" --batch --pinentry-mode loopback -q --passphrase-fd 4 -c \
+    -o "$tmp/apart/planted.gpg" 4< <(printf 'test-passphrase\n')
+check "-xc when the newest key file holds no key: prints its question and no more" "1 $question" \
+    "$(apart "$real_gpg" 'test-passphrase\n' -xc second <<< "$key")"
+rm -f "$tmp/apart/planted.gpg"
+gpg_saving "$tmp/bad-nocheck"
+check "-xc when gpg saves a key that ttp wouldn't open: prints its question and no more" "1 $question" \
+    "$(apart "$tmp/badencbin/gpg" 'test-passphrase\n' -xc second <<< "$key")"
+check "-xC: prints what it imported and no more" "0 Imported imp." \
+    "$(apart "$real_gpg" '\ntest-passphrase\n' -xC <<< "otpauth://totp/imp?secret=$key")"
+rm -f "$tmp/apart/imp.gpg"
+check "-xr: prints what it did and no more" "0 Re-encrypted first's key." \
+    "$(apart "$real_gpg" 'test-passphrase\n' -xr first)"
+check "-xR: prints what it did and no more" "0 Re-encrypted 1 of 1 keys." \
+    "$(apart "$real_gpg" 'test-passphrase\ntest-passphrase\ntest-passphrase\n' -xR)"
 
 # A file that isn't a key at all: the passphrase is not what's wrong.
 echo "not a key" > "$tmp/config/ttp/junk.gpg"

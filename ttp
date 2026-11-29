@@ -986,7 +986,7 @@ gk() {
 # all, as gpg before 2.1 wrote by default, and "unchecked" for any other
 # file with no integrity check, which ttp doesn't open.  Nor does it
 # open a "foreign" one, which isn't made up as a key file is.  Prints
-# nothing for a file in which gpg shows no passphrase packet.
+# nothing for a file in which gpg lists no packets.
 key_kind() {
     local packets line tag tags=' ' keyed='' legacy=1
     packets=$("$gpgcmd" --batch --list-only --list-packets "$1" 2> /dev/null < /dev/null)
@@ -1034,13 +1034,13 @@ key_kind() {
             ;;
     esac
     test -n "$keyed" || return
-    # Old gpg left the integrity check out only with its old ciphers
-    # (IDEA, 3DES, CAST5 and Blowfish, numbers 1 to 4).  A legacy key
-    # is a file as it wrote them: its passphrase packet names an old
-    # cipher and holds no key of its own for the data.  So a file that
-    # was saved with a check can't be turned into one that seems never
-    # to have had it: a key file names its cipher, and naming another
-    # makes it undecryptable.
+    # By default, old gpg left the integrity check out only with its
+    # old ciphers (IDEA, 3DES, CAST5 and Blowfish, numbers 1 to 4).  A
+    # legacy key is a file as it wrote them: its passphrase packet
+    # names an old cipher and holds no key of its own for the data.  So
+    # a file that was saved with a check can't be turned into one that
+    # seems never to have had it: a key file names its cipher, and
+    # naming another makes it undecryptable.
     if test "$tags" = ' 3 9 '; then
         if test -n "$legacy"; then
             echo legacy
