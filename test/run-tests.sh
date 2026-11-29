@@ -1505,6 +1505,22 @@ else
     # shellcheck disable=SC2012
     check "-xc with rfc2440 in gpg.conf: nothing is left behind" "" "$(ls -A "$tmp/keys2440")"
 fi
+# A key that gpg saved is kept whenever ttp would open it again: also
+# when this gpg's listing doesn't show that it was saved with the
+# current settings, or shows nothing at all.
+for name in old none; do
+    case $name in
+        old) gpg_listing_without "gpg${name}bin" 'count 65011712' ;;
+        none) gpg_listing_without "gpg${name}bin" '.' ;;
+    esac
+    printf 'test-passphrase\n' > "$tmp/answers"
+    out=$(keydir=$tmp/config/ttp ttydev=$tmp/answers gpgcmd=$tmp/gpg${name}bin/gpg main -xc kept 2>&1 <<< "$key")
+    check "-xc with a gpg whose listing doesn't show a key's settings ($name): the key is kept" "0 ${name#none}" \
+        "$? $(gpgcmd=$tmp/gpg${name}bin/gpg key_kind "$tmp/config/ttp/kept.gpg")"
+    check_kind "-xc with a gpg whose listing doesn't show a key's settings ($name): the key is a current one" \
+        current "$tmp/config/ttp/kept.gpg"
+    rm -f "$tmp/config/ttp/kept.gpg"
+done
 
 # A file that isn't a key at all: the passphrase is not what's wrong.
 echo "not a key" > "$tmp/config/ttp/junk.gpg"
