@@ -1164,15 +1164,20 @@ on_exit() {
     local now
     test -z "$tmpfile" || rm -f "$tmpfile"
     if test -n "$tty_state"; then
-        now=$( { stty -a < "$ttydev"; } 2> /dev/null)
-        case " $now " in
-            *[[:space:]]-icanon[[:space:]]*) ;;
-            *[[:space:]]-echo[[:space:]]*)
-                if test "$( { stty -g < "$ttydev"; } 2> /dev/null)" != "$tty_state"; then
-                    stty "$tty_state" 2> /dev/null < "$ttydev"
-                fi
-                ;;
-        esac
+        # stty is asked about its input, which is the terminal
+        # throughout.  Without a terminal none of this is done, and
+        # nothing is said of it.
+        {
+            {
+                now=$(stty -a)
+                case " $now " in
+                    *[[:space:]]-icanon[[:space:]]*) ;;
+                    *[[:space:]]-echo[[:space:]]*)
+                        test "$(stty -g)" = "$tty_state" || stty "$tty_state"
+                        ;;
+                esac
+            } < "$ttydev"
+        } 2> /dev/null
     fi
 }
 

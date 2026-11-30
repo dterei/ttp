@@ -1666,6 +1666,8 @@ said_of_legacy() {
     echo "$? $(printf '%s\n' "$out" | grep -c '^[0-9]\{6\}$')"
 }
 check "a legacy key file that gpg says had an integrity check: no code" "1 0" "$(said_of_legacy "2 9 0")"
+check "a legacy key file that gpg says had an integrity check, and an old cipher: no code" "1 0" \
+    "$(said_of_legacy "2 3 0")"
 check "a legacy key file that gpg says was in its newer form: no code" "1 0" "$(said_of_legacy "0 9 2")"
 check "a legacy key file that gpg says had no check, and a cipher of today's: no code" "1 0" "$(said_of_legacy "0 9 0")"
 check "a legacy key file that gpg says had no check, and an old cipher: a code" "0 1" "$(said_of_legacy "0 3 0")"
@@ -3734,9 +3736,11 @@ esac
 EOF
 chmod +x "$tmp/sttybin/stty"
 if mkfifo "$tmp/fifo" 2> /dev/null; then
-    for now in "left by the prompt" "showing what is typed" "another program's" "as it was before the prompt"; do
+    for now in "left by the prompt" "showing what is typed" "another program's" "as it was before the prompt" \
+        "that stty can't read by then"; do
         echo saved-state > "$tmp/stty-state"
         case $now in
+            that*) rm -f "$tmp/stty-now" ;;
             left*|as*) printf '%s\n' 'speed 38400 baud; line = 0;' 'intr = ^C; eof = ^D;' \
                 'isig icanon iexten -echo echoe echok -echonl' > "$tmp/stty-now" ;;
             showing*) printf '%s\n' 'speed 38400 baud; line = 0;' 'intr = ^C; eof = ^D;' \
@@ -3747,7 +3751,7 @@ if mkfifo "$tmp/fifo" 2> /dev/null; then
         : > "$tmp/stty-args"
         # Held open, so that ttp can open it without a writer to wait for.
         exec 9<> "$tmp/fifo"
-        PATH="$tmp/sttybin:$PATH" "$BASH" -c "$ttp_main" ttp "$ttp" "$tmp/fifo" -x demo > /dev/null 2>&1 &
+        PATH="$tmp/sttybin:$PATH" "$BASH" -c "$ttp_main" ttp "$ttp" "$tmp/fifo" -x demo > /dev/null 2> "$tmp/fifo-err" &
         pid=$!
         # Wait for ttp to save the state, then a moment more for it to be
         # reading the passphrase.
@@ -3783,6 +3787,10 @@ if mkfifo "$tmp/fifo" 2> /dev/null; then
         esac
         check "a prompt stopped by a signal, the terminal $now: what stty was asked" "$1" "$(cat "$tmp/stty-args")"
     done
+    # The stand-in complains of the file it couldn't read, as stty does
+    # of a terminal that is gone.  ttp passes none of that on.
+    check "a prompt stopped by a signal, the terminal that stty can't read by then: ttp says nothing of it" 0 \
+        "$(grep -c stty "$tmp/fifo-err")"
 else
     echo "  (can't make a FIFO; skipping the test of an interrupted prompt)"
 fi
