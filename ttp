@@ -90,8 +90,8 @@ gpgoptions=(--pinentry-mode loopback -q)
 # through gpg-agent, which can remember a passphrase for a while and
 # give it to the next gpg that wants it.  With -n this is set, and ttp
 # asks instead and hands gpg the passphrase: gpg-agent is then never
-# used.  (The other modes always work that way: they have to check the
-# passphrase, or use it more than once.)
+# used.  (The other modes always work that way, -r by setting this:
+# they have to check the passphrase, or use it more than once.)
 noagent=
 # Encrypt keys with AES-256, and derive the key from the passphrase with
 # SHA-512 iterated as many times as gpg allows, so a stolen key file is
@@ -1943,6 +1943,10 @@ main() {
             # The key keeps its passphrase; -R changes passphrases.
             need_key "$target"
             umask 077
+            # The passphrase is wanted twice, to decrypt the key and to
+            # encrypt it again, so ttp asks for it here as it does with
+            # -n: one that gpg asked for would never reach ttp.
+            noagent=1
             open_key "$target"
             # Check the key decrypted to something valid before replacing
             # the file, so a failed decryption can't lose the key.

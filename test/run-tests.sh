@@ -3167,37 +3167,45 @@ fi
 
 # With -n, ttp gives gpg the passphrase itself, so that gpg has no need
 # of gpg-agent, which can keep a passphrase and answer with it later.
-# The modes that save keys always work that way.  These runs use a
-# GnuPG home of their own, to see that none of them starts an agent for
-# it.  Each is given -n, which only the second and third need, and none
-# has the tests' own setting.
+# The modes that save keys always work that way, with -n or without.
+# These runs use a GnuPG home of their own, to see that none of them
+# starts an agent for it: a code and -v with -n, and the others without
+# it.  None has the tests' own setting, so these are the modes as they
+# are when ttp is run, each answering ttp's own prompts.
 mkdir -p "$tmp/ownhome/gnupg"
 chmod 700 "$tmp/ownhome/gnupg"
-# own_home ANSWERS ARGS...: run ttp -n there, typing ANSWERS (with \n
+# own_home ANSWERS ARGS...: run ttp there, typing ANSWERS (with \n
 # escapes) at its prompts.
 own_home() {
     printf '%b' "$1" > "$tmp/answers"
     shift
     (noagent='' GNUPGHOME=$tmp/ownhome/gnupg keydir=$tmp/ownhome/keys ttydev=$tmp/answers gpgcmd=$real_gpg \
-        main -n "$@" > /dev/null 2>&1)
+        main "$@" > /dev/null 2>&1)
 }
 own_home 'pw\npw\n' -xc one <<< "$key"
-own_home 'pw\n' -x one
+check "runs with a GnuPG home of their own: -xc without -n" 0 "$?"
+own_home 'pw\n' -n -x one
 check "runs with a GnuPG home of their own: a code with -n" 0 "$?"
-own_home 'pw\n' -xv one
+own_home 'pw\n' -n -xv one
 check "runs with a GnuPG home of their own: -xv with -n" 0 "$?"
 own_home 'pw\n' -xr one
+check "runs with a GnuPG home of their own: -xr without -n" 0 "$?"
 own_home '\npw\n' -xC <<< "otpauth://totp/Two:me?secret=$key&issuer=Two"
+check "runs with a GnuPG home of their own: -xC without -n" 0 "$?"
 own_home 'pw\npw2\npw2\n' -xR
-own_home 'pw2\n' -x two
+check "runs with a GnuPG home of their own: -xR without -n" 0 "$?"
+own_home 'pw2\n' -n -x two
 check "runs with a GnuPG home of their own: the last one worked" 0 "$?"
+own_home 'pw2\n' -n -xr two
+check "runs with a GnuPG home of their own: -xr with -n" 0 "$?"
 own_home '' -l
 # An agent would have made its socket here.  Where gpg can't say where
 # that is, or the path is too long for a socket, so that no agent could
 # start whatever ttp did, there is nothing to learn.
 agent_socket=$(GNUPGHOME=$tmp/ownhome/gnupg gpgconf --list-dirs agent-socket 2> /dev/null)
 if test -n "$agent_socket" && test ${#agent_socket} -lt 100; then
-    check "ttp -n never starts gpg-agent" no "$(test -e "$agent_socket" && echo yes || echo no)"
+    check "no gpg-agent is started with -n, or by the modes that save keys" no \
+        "$(test -e "$agent_socket" && echo yes || echo no)"
 else
     echo "  (can't tell where gpg-agent's socket would be; skipping the check that none is started)"
 fi
@@ -3262,6 +3270,19 @@ rm -f "$tmp/asklog"
 out=$(noagent='' keydir=$tmp/config/ttp ttydev=$tmp/nowhere/tty gpgcmd=$tmp/askbin/gpg main -n -x demo 2>&1)
 check "-n with no terminal: exit status" 1 "$?"
 check "-n with no terminal: gpg isn't asked to decrypt" "" "$(asked)"
+# -r wants the passphrase twice, to decrypt the key and to encrypt it
+# again, so there ttp asks without -n too.
+cp "$tmp/config/ttp/demo.gpg" "$tmp/config/ttp/askagain.gpg"
+printf 'test-passphrase\n' > "$tmp/answers"
+rm -f "$tmp/asklog"
+out=$(noagent='' keydir=$tmp/config/ttp ttydev=$tmp/answers gpgcmd=$tmp/askbin/gpg main -xr askagain 2>&1)
+check "-xr without -n: ttp asks, hands gpg the passphrase, and encrypts the key again" \
+    "0 Passphrase:  Re-encrypted askagain's key. args: --pinentry-mode loopback -q --batch --passphrase-fd 0 -d $tmp/config/ttp/askagain.gpg" \
+    "$? $(printf '%s\n' "$out" | sed -n 1p) $(printf '%s\n' "$out" | sed -n 2p) $(asked)"
+asks test-passphrase -x askagain
+check "-xr without -n: the key opens with its passphrase afterwards" "0 6" \
+    "$rc $(printf '%s\n' "$out" | tail -n 1 | tr -d '\n' | wc -c | tr -d ' ')"
+rm -f "$tmp/config/ttp/askagain.gpg"
 # -n changes nothing for the other modes, and is taken with them.
 check "-n -l: lists the keys as -l does" "$("$BASH" "$ttp" -l 2>&1)" "$("$BASH" "$ttp" -n -l 2>&1)"
 check "-n --version: as --version" "$("$BASH" "$ttp" --version 2>&1)" "$("$BASH" "$ttp" -n --version 2>&1)"

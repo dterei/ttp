@@ -82,11 +82,13 @@ macOS, `ttp` copies codes with `pbcopy` and otherwise works as with
 `x`, whatever X11 programs are installed.
 
 For a code, and for `-v`, gpg asks for your passphrase, on the
-terminal. It asks through gpg-agent, which can remember a passphrase for
-a while (ten minutes, unless you have set it otherwise) and answer with
-it the next time: whether it does remember this one depends on the
-versions of GnuPG and its libraries on your system, so a second
-`ttp github` soon after the first may not ask.
+terminal. It asks through gpg-agent, which can remember a passphrase and
+answer with it the next time: for ten minutes after it was last used,
+and two hours at most, unless you have set it otherwise. Whether it
+remembers this one depends on the versions of GnuPG and its libraries
+on your system. Where it does (GnuPG 2.5.24 on macOS, for one), a second
+`ttp github` soon after the first doesn't ask, and neither does
+`ttp -v github`, which shows the key itself.
 
 With `-n` first (`ttp -n github`, `ttp -n -x github`, `ttp -n -v
 github`), `ttp` asks for the passphrase itself and hands it straight to
