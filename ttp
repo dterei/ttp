@@ -1925,8 +1925,9 @@ main() {
     # showing what is typed.  bash takes no notice of that signal by
     # itself, but the bash of macOS was ended by it as well in the
     # tests.  So ttp has it ignored outright, which the programs it
-    # runs inherit: Control-\ does nothing while ttp runs.  (Catching
-    # the signal instead would end a read in POSIX mode.)
+    # runs inherit: while ttp runs, Control-\ does no more than the
+    # terminal does with it, which is to drop the line typed so far.
+    # (Catching the signal instead would end a read in POSIX mode.)
     trap '' QUIT
 
     # macOS has its own clipboard, and X11 programs there can't show a
