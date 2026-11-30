@@ -3515,16 +3515,52 @@ if command -v python3 > /dev/null; then
     # off the line when it has been answered, so the code comes after
     # the blanks it wipes it with, or on a line of its own when ttp
     # had something to say first.
+    #
+    # The wrong passphrase is tried first.  With some versions of GnuPG
+    # (2.5.24 is one) the agent remembers a passphrase that opened a key
+    # and answers with it the next time, so that a wrong one typed after
+    # the right one would never be asked for.  One that didn't open the
+    # key is not kept: the right one is asked for after it.
     agenthome=$(mktemp -d /tmp/ttp-agent.XXXXXX) || agenthome=
+    test -z "$agenthome" || echo allow-preset-passphrase > "$agenthome/gpg-agent.conf"
     if test -n "$agenthome" && GNUPGHOME=$agenthome gpg-connect-agent /bye > /dev/null 2>&1; then
-        on_terminal -s 'Enter passphrase: ' test-passphrase -- env GNUPGHOME="$agenthome" "$BASH" "$ttp" -x demo
-        check "on a terminal, without -n: gpg asks, and the code is printed" "1 no" \
-            "$(printf '%s\n' "$out" | grep -c -E '(^| )[0-9]{6}$') $(printf '%s\n' "$out" | grep -q test-passphrase && echo yes || echo no)"
-        check_contains "on a terminal, without -n: exit status" "[exit 0]" "$out"
         on_terminal -s 'Enter passphrase: ' not-the-passphrase -- env GNUPGHOME="$agenthome" "$BASH" "$ttp" -x demo
+        check_contains "on a terminal, without -n, a wrong passphrase: gpg asks" "Enter passphrase: " "$out"
         check_contains "on a terminal, without -n, a wrong passphrase: called that" \
             "ttp: that passphrase doesn't open demo's key" "$out"
         check_contains "on a terminal, without -n, a wrong passphrase: exit status" "[exit 1]" "$out"
+        on_terminal -s 'Enter passphrase: ' test-passphrase -- env GNUPGHOME="$agenthome" "$BASH" "$ttp" -x demo
+        check_contains "on a terminal, without -n, the right passphrase after a wrong one: gpg asks again" \
+            "Enter passphrase: " "$out"
+        check "on a terminal, without -n, the right passphrase after a wrong one: the code is printed" "1 no" \
+            "$(printf '%s\n' "$out" | grep -c -E '(^| )[0-9]{6}$') $(printf '%s\n' "$out" | grep -q test-passphrase && echo yes || echo no)"
+        check_contains "on a terminal, without -n: exit status" "[exit 0]" "$out"
+
+        # With -n, what gpg-agent remembers is of no use.  The agent is
+        # handed the passphrase to keep (in hexadecimal, under the name
+        # gpg asks for it by: S and the salt in the key file), as an
+        # agent that remembers one would have it by now.  When it then
+        # answers gpg with it, ttp needs no passphrase; with -n it asks
+        # all the same, and a wrong answer is still wrong.
+        salt=$("$real_gpg" --batch --list-only --list-packets "$tmp/config/ttp/demo.gpg" 2> /dev/null |
+            sed -n 's/.*salt \([0-9A-Fa-f]\{16\}\).*/\1/p' | tr abcdef ABCDEF)
+        GNUPGHOME=$agenthome gpg-connect-agent \
+            "PRESET_PASSPHRASE S$salt -1 746573742D70617373706872617365" /bye > /dev/null 2>&1
+        on_terminal -s 'Enter passphrase: ' not-the-passphrase -- env GNUPGHOME="$agenthome" "$BASH" "$ttp" -x demo
+        case $out in
+            *'Enter passphrase: '*)
+                echo "  (gpg-agent doesn't answer with a passphrase it was given to keep; skipping the test of -n beside one that does)"
+                ;;
+            *)
+                check "on a terminal, without -n, a passphrase that gpg-agent has: the code is printed, unasked" 1 \
+                    "$(printf '%s\n' "$out" | grep -c -E '(^| )[0-9]{6}$')"
+                on_terminal -s 'Passphrase: ' not-the-passphrase -- env GNUPGHOME="$agenthome" "$BASH" "$ttp" -n -x demo
+                check_contains "on a terminal, with -n, a passphrase that gpg-agent has: ttp asks" "Passphrase: " "$out"
+                check_contains "on a terminal, with -n, a passphrase that gpg-agent has: a wrong one is called that" \
+                    "ttp: that passphrase doesn't open demo's key" "$out"
+                check_contains "on a terminal, with -n, a passphrase that gpg-agent has: exit status" "[exit 1]" "$out"
+                ;;
+        esac
     else
         echo "  (no gpg-agent can be started here; skipping the test of gpg asking for the passphrase)"
     fi

@@ -1165,9 +1165,9 @@ ask() {
 }
 
 # Ask for a passphrase with prompt $1, and read it from fd 3 without
-# echoing it.  The result goes in $pass.  ttp reads passphrases itself
-# and hands them to gpg, so that gpg never asks gpg-agent for one: the
-# agent can keep a passphrase and answer with it later.
+# echoing it.  The result goes in $pass.  A passphrase that ttp reads
+# itself it hands to gpg, and gpg then has no need of gpg-agent, which
+# can keep a passphrase and answer with it later.
 ask_pass() {
     local rc
     ask "$1"
