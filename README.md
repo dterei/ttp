@@ -97,11 +97,12 @@ passphrase, and it is asked for every time; and it works where
 gpg-agent can't be started. `ttp` also reads a passphrase a little
 differently from gpg's own prompt, which turns a tab into a space,
 drops control characters, and takes no passphrase longer than 255
-bytes (and, with GnuPG 2.2 and older, in some locales, those of macOS
-among them, drops parts of many characters that aren't ASCII); if your
-passphrase has any of those in it, a key that `ttp` saved may open only
-with `-n`. The other modes (`-r`, `-R`, `-c` and `-C`) always ask as
-`-n` does, as they check the passphrase or use it more than once.
+bytes (501 with GnuPG 2.1); with GnuPG 2.2 and older it also drops, in
+some locales, those of macOS among them, parts of many characters that
+aren't ASCII. If your passphrase has any of those in it, a key that
+`ttp` saved may open only with `-n`. The other modes (`-r`, `-R`, `-c`
+and `-C`) always ask as `-n` does, as they check the passphrase or use
+it more than once.
 `ttp`'s own prompt is on the terminal wherever its output and messages
 are sent, so it still shows with `ttp -n -x github 2> /dev/null`.
 

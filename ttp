@@ -1148,10 +1148,25 @@ need_tty() {
     fi
 }
 
-# Runs when ttp exits, however that happens.
+# Runs when ttp exits, however that happens.  After a prompt that was
+# left unanswered, the terminal is put back as it was: but only if it
+# is as such a prompt leaves it, taking whole lines and not showing
+# them ("icanon" and "-echo" in what stty lists).  A ttp that was
+# stopped at a prompt (Control-Z) and is then killed finds it otherwise:
+# its shell has the terminal by then, for its own prompt or another
+# program.  Changing a terminal from the background would only stop ttp
+# until it is brought to the front, where looking at one is always
+# allowed.
 on_exit() {
+    local now
     test -z "$tmpfile" || rm -f "$tmpfile"
-    test -z "$tty_state" || stty "$tty_state" 2> /dev/null < "$ttydev"
+    if test -n "$tty_state"; then
+        now=$( { stty -a < "$ttydev"; } 2> /dev/null)
+        case " $now " in
+            *[[:space:]]-icanon[[:space:]]*) ;;
+            *[[:space:]]-echo[[:space:]]*) stty "$tty_state" 2> /dev/null < "$ttydev" ;;
+        esac
+    fi
 }
 
 # Print $1, a question, where its answer is read: on the terminal that
@@ -1261,8 +1276,9 @@ pass_forms() {
     fi
 }
 
-# Print the key in key file $1, decrypted with passphrase $2, using the
-# gpg options in decrypt_opts.  Returns 1 if the passphrase is wrong,
+# Print the key in key file $1, of the kind in $kind, decrypted with
+# passphrase $2, using the gpg options in decrypt_opts.  (Its caller
+# sets both.)  Returns 1 if the passphrase is wrong,
 # and 2, after showing what gpg said, if gpg fails for any other reason.
 # printf is a builtin, so the passphrase never appears in a command
 # line.  gpg runs in the C locale so that its messages can be told apart.
@@ -1276,13 +1292,21 @@ pass_forms() {
 # nothing new to say here.
 #
 # That gpg succeeds is not enough to use what it prints.  The file was
-# looked at before this, by key_kind, but gpg reads it again here, and
-# it may be another file by now; and gpg makes what it can of a file.
-# So gpg is also asked for its own account of what it does, apart from
-# its messages (--status-fd).  What it prints is used only if that
-# says it decrypted the file, and names no public key that the file
-# was encrypted to: then the key that decrypted it came from the
-# passphrase.
+# looked at before this, by key_kind, whose answer is in $kind; but gpg
+# reads the file again here, and it may be another file by now; and gpg
+# makes what it can of a file.  So gpg is also asked for its own
+# account of what it does, apart from its messages (--status-fd).
+# What it prints is used only if that says all of this:
+# - it decrypted the file, and names no public key that the file was
+#   encrypted to: then the key that decrypted it came from the
+#   passphrase;
+# - it printed one thing, from inside what it decrypted: an old gpg can
+#   be set (allow-multiple-messages) to print what stands in a file
+#   beside the encrypted part as well, and that would come first;
+# - for a legacy key, which gpg is told to decrypt without an
+#   integrity check, that what it decrypted has none.  A file that has
+#   one, read in the legacy file's place, would otherwise pass with
+#   its check failed.
 decrypt_once() {
     local said err rc nl=$'\n'
     {
@@ -1316,10 +1340,19 @@ decrypt_once() {
     if test "$rc" = 0; then
         case "$said" in
             *"${nl}[GNUPG:] ENC_TO "*) ;;
-            *"${nl}[GNUPG:] DECRYPTION_OKAY$nl"*) return 0 ;;
+            *"${nl}[GNUPG:] PLAINTEXT "*"${nl}[GNUPG:] PLAINTEXT "*) ;;
+            *"${nl}[GNUPG:] PLAINTEXT "*"${nl}[GNUPG:] BEGIN_DECRYPTION$nl"*) ;;
+            *"${nl}[GNUPG:] DECRYPTION_OKAY$nl"*)
+                test "$kind" = legacy || return 0
+                # Its first number is 0 for data with no integrity
+                # check.
+                case "$said" in
+                    *"${nl}[GNUPG:] DECRYPTION_INFO 0 "*) return 0 ;;
+                esac
+                ;;
         esac
-        printf "%s: gpg didn't report that it decrypted %s with a passphrase, so %s won't use what it printed; if the file was being changed just now, try again\n" \
-            "$prog" "$(printable "$1")" "$prog" >&2
+        printf "%s: gpg didn't report that it decrypted %s with a passphrase, so %s won't use what it printed; if the file was being changed just now, try again, and if this happens every time, the gpg that %s runs isn't reporting what it does (--status-fd), as GnuPG does\n" \
+            "$prog" "$(printable "$1")" "$prog" "$prog" >&2
         return 2
     fi
     # gpg ends in the same words when it had no passphrase to try:
@@ -1423,11 +1456,14 @@ open_key() {
                 ;;
         esac
         # gpg stops the terminal's echo while it asks, and leaves it
-        # stopped if a signal ends it there.  For the exit handler.
+        # stopped if a signal ends it there.  That can end ttp too
+        # (Control-C), or gpg alone (Control-\, which bash ignores):
+        # either way ttp is about to exit, and its exit handler puts
+        # the terminal back.
         tty_state=$( { stty -g < "$ttydev"; } 2> /dev/null)
         secret=$(decrypt_with "$keydir/$1.gpg")
         rc=$?
-        tty_state=
+        test "$rc" -ne 0 || tty_state=
     fi
     case $rc in
         0) ;;
@@ -1733,9 +1769,9 @@ _ttp() {
     local cur=${COMP_WORDS[COMP_CWORD]//\\/} arg=1 n=-n x=-x dir f w
     local -a words=()
     COMPREPLY=()
-    # "ttp -n ..." and "ttp -x ..." work like "ttp ...", but for the
-    # flags that only come first; and each of the two can follow the
-    # other.
+    # "ttp -n ..." and "ttp -x ..." work like "ttp ...", but that
+    # --version and --completion are only offered first; and each of
+    # the two can follow the other.
     while test "$arg" -lt "$COMP_CWORD"; do
         case ${COMP_WORDS[arg]} in
             -n) n= ;;
@@ -1801,9 +1837,9 @@ _ttp() {
         '-C:import all keys from a Google Authenticator export'
         '-l:list services'
     )
-    # "ttp -n ..." and "ttp -x ..." work like "ttp ...", but for the
-    # flags that only come first; and each of the two can follow the
-    # other.
+    # "ttp -n ..." and "ttp -x ..." work like "ttp ...", but that
+    # --version and --completion are only offered first; and each of
+    # the two can follow the other.
     while (( arg < CURRENT )) && [[ ${words[arg]} == -[nx] ]]; do
         if [[ ${words[arg]} == -n ]]; then
             n=0
