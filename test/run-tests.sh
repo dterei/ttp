@@ -3754,11 +3754,14 @@ chmod +x "$tmp/diesbin/gpg"
 echo saved-state > "$tmp/stty-state"
 echo 'isig icanon iexten -echo echoe echok -echonl' > "$tmp/stty-now"
 : > "$tmp/stty-args"
-out=$(PATH="$tmp/sttybin:$PATH" noagent='' keydir=$tmp/config/ttp ttydev=$tmp/answers gpgcmd=$tmp/diesbin/gpg \
-    main -x demo 2>&1)
+# (ttp is run as a program of its own for this.  Called from here with
+# its settings given for the one call, bash before 5.2 has dropped them
+# by the time the exit handler runs.)
+out=$(PATH="$tmp/sttybin:$PATH" "$BASH" -c "$ask_main" ttp "$ttp" "$tmp/config/ttp" "$tmp/diesbin/gpg" \
+    "$tmp/answers" -x demo 2>&1)
 check "gpg killed at its prompt: exit status" 1 "$?"
 check_contains "gpg killed at its prompt: ttp says that it couldn't decrypt the key" \
-    "$prog: couldn't decrypt demo's key" "$out"
+    "ttp: couldn't decrypt demo's key" "$out"
 check "gpg killed at its prompt: the terminal is put back as it was" "-g"$'\n'"-a"$'\n'"-g"$'\n'"saved-state" \
     "$(cat "$tmp/stty-args")"
 if mkfifo "$tmp/fifo" 2> /dev/null; then
