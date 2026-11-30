@@ -1647,8 +1647,10 @@ check_contains "the stand-in decrypts a changed key file when told to go on" "DE
 printf 'test-passphrase\n' > "$tmp/answers"
 out=$(noagent='' keydir=$tmp/config/ttp ttydev=$tmp/answers gpgcmd=$tmp/swapbin/gpg main -n -x swaplegacy 2>&1)
 check "a legacy key file swapped for a changed one of today's: exit status" 1 "$?"
-check_contains "a legacy key file swapped for a changed one of today's: message" \
-    "$prog: gpg didn't report that it decrypted $tmp/config/ttp/swaplegacy.gpg with a passphrase" "$out"
+# (gpg 2.5 fails here by itself, for all that it was told and reports.
+# Either way ttp ends by saying that the key couldn't be decrypted.)
+check "a legacy key file swapped for a changed one of today's: the key couldn't be decrypted" \
+    "$prog: couldn't decrypt swaplegacy's key" "$(printf '%s\n' "$out" | tail -n 1)"
 check "a legacy key file swapped for a changed one of today's: no code" no \
     "$(printf '%s\n' "$out" | grep -q '^[0-9]\{6\}$' && echo yes || echo no)"
 printf '%s\n' '[GNUPG:] BEGIN_DECRYPTION' '[GNUPG:] DECRYPTION_INFO 2 9 0' '[GNUPG:] PLAINTEXT 62 0 ' \
