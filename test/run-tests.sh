@@ -1501,6 +1501,10 @@ check_contains "-xc with a gpg that decrypts nothing and reports success: messag
     "$prog: gpg didn't report that it decrypted $tmp/foreign/real.gpg with a passphrase, so $prog won't use what it printed" "$out"
 check "-xc with a gpg that decrypts nothing and reports success: no key saved" no \
     "$(test -e "$tmp/foreign/new.gpg" && echo yes || echo no)"
+# Trying again helps when a file was being changed.  With a gpg like this
+# one it never will, and ttp says what that means.
+check_contains "-xc with a gpg that decrypts nothing and reports success: what it means every time" \
+    "if this happens every time, the gpg that $prog runs isn't reporting what it does (--status-fd), as GnuPG does" "$out"
 : > "$tmp/null-says-decrypted"
 printf '%s\n' any-passphrase any-passphrase any-passphrase > "$tmp/answers"
 out=$(keydir=$tmp/foreign ttydev=$tmp/answers gpgcmd=$tmp/nullbin/gpg main -xc new 2>&1 <<< "$key")
