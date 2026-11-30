@@ -1578,6 +1578,9 @@ for way in "gpg asks" "ttp asks"; do
             "$prog: gpg didn't report that it decrypted $tmp/config/ttp/demo.gpg with a passphrase, so $prog won't use what it printed" "$out"
         check "a key file $what ($way): no code" no \
             "$(printf '%s\n' "$out" | grep -q '^[0-9]\{6\}$' && echo yes || echo no)"
+        # Nor is the passphrase blamed, which would have -c ask for it again.
+        check "a key file $what ($way): ends by saying that the key couldn't be decrypted" \
+            "$prog: couldn't decrypt demo's key" "$(printf '%s\n' "$out" | tail -n 1)"
     done
 done
 # gpg's account is read a line at a time.  A line of it can end with
