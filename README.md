@@ -40,7 +40,8 @@ implemented in bash itself.
 | `date` | Reading the current time, on bash older than 5.0 only. |
 
 `mkdir`, `mv`, `rm` and `date` come with every Linux distribution and
-macOS. `ttp` doesn't use gpg-agent.
+macOS. gpg-agent, which comes with GnuPG, is used when gpg asks for
+your passphrase, and not at all with `ttp -n` (see below).
 
 ### Optional dependencies
 
@@ -56,14 +57,15 @@ macOS. `ttp` doesn't use gpg-agent.
 | `display` (from [ImageMagick](https://imagemagick.org/)), `xv` or `xloadimage` | `-v`: showing the QR code in a window (X11 only). | The QR code is drawn in the terminal. |
 | `sync` | Writing a new key file to disk before it replaces the old one. | A power cut just after saving a key could lose it. |
 | `stty` | Turning the terminal's echo back on if you interrupt a passphrase prompt (bash older than 4.4 doesn't). | You type `stty echo` yourself. |
+| `gsettings` (GNOME) | Warning you if GNOME is set to cache your GPG passphrase indefinitely. | The check is skipped. |
 
 `sync` and `stty` also come with every Linux distribution and macOS.
 
 ## Using
 
-* `ttp [-x]` _service_ - get token for _service_
+* `ttp [-n] [-x]` _service_ - get token for _service_
 * `ttp -[x]c` _service_ - record seed for new _service_
-* `ttp -[x]v` _service_ - view qrcode for _service_
+* `ttp [-n] -[x]v` _service_ - view qrcode for _service_
 * `ttp -[x]r` _service_ - re-encrypt _service_'s key with current settings
 * `ttp -[x]R` - re-encrypt all keys with current settings and one new passphrase
 * `ttp -[x]C` - import all keys from a Google Authenticator export
@@ -79,12 +81,25 @@ are typed or pasted in, and QR codes are drawn in the terminal. On
 macOS, `ttp` copies codes with `pbcopy` and otherwise works as with
 `x`, whatever X11 programs are installed.
 
-`ttp` asks for your passphrase every time it needs a key: for a code,
-and for `-v`, `-r`, `-R`, `-c` and `-C`. It asks on the terminal,
-wherever its output and messages are sent, so the prompt still shows
-with `ttp -x github 2> /dev/null`. It reads the passphrase itself and
-hands it straight to gpg, so gpg-agent, which can remember passphrases,
-never sees it.
+For a code, and for `-v`, gpg asks for your passphrase, on the
+terminal. It asks through gpg-agent, which can remember a passphrase for
+a while (ten minutes, unless you have set it otherwise) and answer with
+it the next time: whether it does remember this one depends on the
+versions of GnuPG and its libraries on your system, so a second
+`ttp github` soon after the first may not ask.
+
+With `-n` first (`ttp -n github`, `ttp -n -x github`, `ttp -n -v
+github`), `ttp` asks for the passphrase itself and hands it straight to
+gpg. gpg-agent is then not used at all, so nothing can remember the
+passphrase, and it is asked for every time. `ttp` also reads a
+passphrase a little differently from gpg's own prompt, which turns a tab
+into a space, drops control characters, and stops at 255 characters
+(and, with GnuPG 2.2 on macOS, drops parts of many characters that
+aren't ASCII); if your passphrase has any of those in it, a key that
+`ttp` saved may open only with `-n`. The other modes (`-r`, `-R`, `-c` and `-C`) always ask
+as `-n` does, as they check the passphrase or use it more than once.
+`ttp`'s own prompt is on the terminal wherever its output and messages
+are sent, so it still shows with `ttp -n -x github 2> /dev/null`.
 
 If a code has 5 seconds or less left, `ttp` says so, since a code
 pasted that late can arrive after it has expired. Many sites accept a

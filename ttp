@@ -28,6 +28,7 @@
 #   zbar - to parse QR codes from screen with the -c and -C options
 #   qrencode - to display QR codes with -v option
 #   imagemagick, xv or xloadimage - to show -v QR codes in an X11 window
+#   gsettings - to warn if GNOME caches gpg passphrases indefinitely
 #   sync - to make sure a new key file is on disk before it is used
 #   stty - to turn the terminal's echo back on if a prompt is interrupted
 
@@ -51,7 +52,11 @@ else
 fi
 # Labels and names arrive from QR codes and pasted URIs, and bash's
 # handling of multibyte text goes wrong on bytes that aren't valid in
-# the locale's encoding.  Nothing ttp runs needs the locale.
+# the locale's encoding.  Of what ttp runs, only gpg needs the locale,
+# and only where it asks for the passphrase itself: what it makes of
+# the bytes typed there depends on the locale's idea of a character.
+# So that part of the locale is kept for it.
+user_ctype=${LC_ALL:-${LC_CTYPE:-$LANG}}
 LC_ALL=C
 
 # ttp's patterns are written for a shell that tells capitals from small
@@ -81,6 +86,13 @@ tty_state=
 # Every byte from 1 to 255, in order, once string_bytes has run.
 byte_chars=
 gpgoptions=(--pinentry-mode loopback -q)
+# For a code and for -v, gpg asks for the passphrase itself.  It asks
+# through gpg-agent, which can remember a passphrase for a while and
+# give it to the next gpg that wants it.  With -n this is set, and ttp
+# asks instead and hands gpg the passphrase: gpg-agent is then never
+# used.  (The other modes always work that way: they have to check the
+# passphrase, or use it more than once.)
+noagent=
 # Encrypt keys with AES-256, and derive the key from the passphrase with
 # SHA-512 iterated as many times as gpg allows, so a stolen key file is
 # as slow as possible to attack.  Recent gpg does this by default, but
@@ -89,16 +101,17 @@ gpgencrypt=(--cipher-algo AES256 --s2k-cipher-algo AES256
             --s2k-digest-algo SHA512 --s2k-mode 3 --s2k-count 65011712)
 
 usage() {
-    echo "usage: $prog [-x] service     # get token for service" >&2
-    echo "       $prog -[x]c service    # record seed for new service" >&2
-    echo "       $prog -[x]v service    # view qrcode for service" >&2
-    echo "       $prog -[x]r service    # re-encrypt service's key with current settings" >&2
-    echo "       $prog -[x]R            # re-encrypt all keys with one new passphrase" >&2
-    echo "       $prog -[x]C            # import all keys from a Google Authenticator export" >&2
-    echo "       $prog -l               # list services setup" >&2
-    echo "       $prog --version        # print ttp's version" >&2
-    echo "       $prog --completion bash|zsh  # print a shell completion script" >&2
+    echo "usage: $prog [-n] [-x] service     # get token for service" >&2
+    echo "       $prog -[x]c service         # record seed for new service" >&2
+    echo "       $prog [-n] -[x]v service    # view qrcode for service" >&2
+    echo "       $prog -[x]r service         # re-encrypt service's key with current settings" >&2
+    echo "       $prog -[x]R                 # re-encrypt all keys with one new passphrase" >&2
+    echo "       $prog -[x]C                 # import all keys from a Google Authenticator export" >&2
+    echo "       $prog -l                    # list services setup" >&2
+    echo "       $prog --version             # print ttp's version" >&2
+    echo "       $prog --completion bash|zsh # print a shell completion script" >&2
     echo "(The -x* flags disable use of the clipboard, X11 and Wayland even when they are available.)" >&2
+    echo "(-n has $prog ask for the passphrase itself where gpg would, so that gpg-agent, which can remember a passphrase, is not used.)" >&2
     exit 1
 }
 
@@ -1252,11 +1265,28 @@ pass_forms() {
 # and 2, after showing what gpg said, if gpg fails for any other reason.
 # printf is a builtin, so the passphrase never appears in a command
 # line.  gpg runs in the C locale so that its messages can be told apart.
+#
+# With no $2, gpg asks for the passphrase itself, on the terminal, as
+# it did for ttp 1.2 and before.  What it makes of the bytes typed
+# there depends on the locale's idea of a character, so it is given
+# that as ttp found it, and the C locale for its messages only.  bash
+# may warn of a locale that isn't installed, which is nothing new to
+# say here.
 decrypt_once() {
     local err
     {
         # fd 5 takes the key past the capture of gpg's messages.
-        err=$(printf '%s\n' "$2" | LC_ALL=C "$gpgcmd" "${decrypt_opts[@]}" -d "$1" 2>&1 >&5)
+        if test $# -gt 1; then
+            err=$(printf '%s\n' "$2" | LC_ALL=C "$gpgcmd" "${decrypt_opts[@]}" -d "$1" 2>&1 >&5)
+        else
+            err=$(
+                {
+                    unset LC_ALL
+                    export LC_CTYPE="$user_ctype" LC_MESSAGES=C
+                } 2> /dev/null
+                exec "$gpgcmd" "${decrypt_opts[@]}" -d "$1" 2>&1 >&5
+            )
+        fi
     } 5>&1 && return 0
     # The second is how a gpg 2.2 says it of a key file in gpg's newer
     # (OCB) form, if it reports the wrong passphrase where it first
@@ -1274,17 +1304,22 @@ decrypt_once() {
 }
 
 # Print the key in key file $1, decrypted with passphrase $2 in each of
-# its forms.  Returns what decrypt_once does.  Nothing is printed unless
+# its forms; or, with no $2, with the passphrase that gpg asks for
+# itself.  Returns what decrypt_once does.  Nothing is printed unless
 # gpg succeeds: it writes what it has decrypted before it reports that a
 # file was damaged or changed, and that must not be taken for a key.
 decrypt_with() {
     local form out rc=1 kind
     local -a decrypt_opts forms
-    # No key has an empty passphrase, as gpg won't save one; and gpg
-    # before 2.3 calls an empty one a file it can't read, not a wrong
-    # passphrase.
-    test -n "$2" || return 1
-    decrypt_opts=("${gpgoptions[@]}" --batch --passphrase-fd 0)
+    if test $# -gt 1; then
+        # No key has an empty passphrase, as gpg won't save one; and
+        # gpg before 2.3 calls an empty one a file it can't read, not
+        # a wrong passphrase.
+        test -n "$2" || return 1
+        decrypt_opts=("${gpgoptions[@]}" --batch --passphrase-fd 0)
+    else
+        decrypt_opts=("${gpgoptions[@]}")
+    fi
     # gpg refuses a file that has no integrity check unless told to go
     # on.  Only tell it to for a legacy key, which never had one: for
     # any other key the option would let a failed check pass.  And gpg
@@ -1300,12 +1335,17 @@ decrypt_with() {
             return 2
             ;;
     esac
-    pass_forms "$2"
-    for form in "${forms[@]}"; do
-        out=$(decrypt_once "$1" "$form")
+    if test $# -gt 1; then
+        pass_forms "$2"
+        for form in "${forms[@]}"; do
+            out=$(decrypt_once "$1" "$form")
+            rc=$?
+            test $rc -eq 1 || break
+        done
+    else
+        out=$(decrypt_once "$1")
         rc=$?
-        test $rc -eq 1 || break
-    done
+    fi
     if test $rc -eq 0; then
         printf '%s\n' "$out"
     elif test $rc -ne 1 && test "$kind" = unchecked; then
@@ -1315,12 +1355,27 @@ decrypt_with() {
     return $rc
 }
 
-# Ask for the passphrase, into $pass, and decrypt service $1's key with
-# it, into $secret; or say what went wrong and exit.
+# Decrypt service $1's key into $secret, or say what went wrong and
+# exit.  gpg asks for the passphrase; with -n ttp asks, into $pass.
 open_key() {
-    need_tty
-    { ask_pass "Passphrase: " || exit 1; } 3< "$ttydev" || exit 1
-    secret=$(decrypt_with "$keydir/$1.gpg" "$pass")
+    if test -n "$noagent"; then
+        need_tty
+        { ask_pass "Passphrase: " || exit 1; } 3< "$ttydev" || exit 1
+        secret=$(decrypt_with "$keydir/$1.gpg" "$pass")
+    else
+        # gnome-keyring can remember what gpg-agent is given for as
+        # long as you are logged in.
+        case $(gsettings get org.gnome.crypto.cache gpg-cache-method 2> /dev/null) in
+            "'idle'"|"'timeout'"|"")
+                ;;
+            *)
+                echo "WARNING:  gnome-keyring-daemon is not configured to forget passwords." >&2
+                echo "          It is strongly suggested that you run the following command:" >&2
+                echo "          gsettings set org.gnome.crypto.cache gpg-cache-method idle" >&2
+                ;;
+        esac
+        secret=$(decrypt_with "$keydir/$1.gpg")
+    fi
     case $? in
         0) ;;
         1)
@@ -1625,15 +1680,18 @@ _ttp() {
     local cur=${COMP_WORDS[COMP_CWORD]//\\/} arg=1 dir f w
     local -a words=()
     COMPREPLY=()
-    # "ttp -x ..." works like "ttp ...".
-    if test "${COMP_WORDS[1]}" = -x && test "$COMP_CWORD" -gt 1; then
-        arg=2
-    fi
+    # "ttp -n ..." and "ttp -x ..." work like "ttp ...".
+    while test "$arg" -lt "$COMP_CWORD"; do
+        case ${COMP_WORDS[arg]} in
+            -n|-x) arg=$((arg + 1)) ;;
+            *) break ;;
+        esac
+    done
     if test "$COMP_CWORD" -eq "$arg"; then
         case $cur in
             -*)
                 if test "$arg" = 1; then
-                    words=(-x -c -v -r -R -C -l --version --completion)
+                    words=(-n -x -c -v -r -R -C -l --version --completion)
                 else
                     words=(-c -v -r -R -C -l)
                 fi
@@ -1687,14 +1745,15 @@ _ttp() {
         '-C:import all keys from a Google Authenticator export'
         '-l:list services'
     )
-    # "ttp -x ..." works like "ttp ...".
-    if [[ ${words[2]} == -x ]] && (( CURRENT > 2 )); then
-        arg=3
-    fi
+    # "ttp -n ..." and "ttp -x ..." work like "ttp ...".
+    while (( arg < CURRENT )) && [[ ${words[arg]} == -[nx] ]]; do
+        (( arg++ ))
+    done
     if (( CURRENT == arg )); then
         if [[ $PREFIX == -* ]]; then
             if (( arg == 2 )); then
                 options+=(
+                    '-n:ask for the passphrase without gpg-agent'
                     '-x:print codes and type keys, without X11 or Wayland'
                     '--version:print ttp'"'"'s version'
                     '--completion:print a shell completion script'
@@ -1750,13 +1809,26 @@ main() {
         unset DISPLAY
     fi
 
+    # -n and -x come first, in either order; x can also be the first
+    # letter of the flag that follows.
+    while :; do
+        case "$1" in
+            -n)
+                shift
+                noagent=1
+                ;;
+            -x)
+                shift
+                unset DISPLAY WAYLAND_DISPLAY
+                macos=
+                ;;
+            *)
+                break
+                ;;
+        esac
+    done
     case "$1" in
-        -x)
-            shift
-            unset DISPLAY WAYLAND_DISPLAY
-            macos=
-            ;;
-        -x*)
+        -x?*)
             unset DISPLAY WAYLAND_DISPLAY
             macos=
             ;;
