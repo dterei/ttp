@@ -1151,12 +1151,15 @@ need_tty() {
 # Runs when ttp exits, however that happens.  After a prompt that was
 # left unanswered, the terminal is put back as it was: but only if it
 # is as such a prompt leaves it, taking whole lines and not showing
-# them ("icanon" and "-echo" in what stty lists).  A ttp that was
-# stopped at a prompt (Control-Z) and is then killed finds it otherwise:
-# its shell has the terminal by then, for its own prompt or another
-# program.  Changing a terminal from the background would only stop ttp
-# until it is brought to the front, where looking at one is always
-# allowed.
+# them ("icanon" and "-echo" in what stty lists), and wasn't so before.
+# A ttp that was stopped at a prompt (Control-Z) and is then killed
+# mostly finds it otherwise: a shell that edits its command line, or
+# another program, has the terminal by then.  Changing a terminal from
+# the background would stop ttp until it is brought to the front, where
+# looking at one is always allowed.  (A shell that leaves the terminal
+# as the stopped prompt had it, as dash does, has ttp stopped so still:
+# from here that looks like another program's own hidden prompt, which
+# is not ttp's to change.)
 on_exit() {
     local now
     test -z "$tmpfile" || rm -f "$tmpfile"
@@ -1164,7 +1167,11 @@ on_exit() {
         now=$( { stty -a < "$ttydev"; } 2> /dev/null)
         case " $now " in
             *[[:space:]]-icanon[[:space:]]*) ;;
-            *[[:space:]]-echo[[:space:]]*) stty "$tty_state" 2> /dev/null < "$ttydev" ;;
+            *[[:space:]]-echo[[:space:]]*)
+                if test "$( { stty -g < "$ttydev"; } 2> /dev/null)" != "$tty_state"; then
+                    stty "$tty_state" 2> /dev/null < "$ttydev"
+                fi
+                ;;
         esac
     fi
 }
@@ -1304,8 +1311,10 @@ pass_forms() {
 #   be set (allow-multiple-messages) to print what stands in a file
 #   beside the encrypted part as well, and that would come first;
 # - for a legacy key, which gpg is told to decrypt without an
-#   integrity check, that what it decrypted has none.  A file that has
-#   one, read in the legacy file's place, would otherwise pass with
+#   integrity check, that what it decrypted is a legacy key's data:
+#   with no check of the kind that gpg can be told to pass over, and
+#   under one of the four old ciphers.  A file of today's with such a
+#   check, read in the legacy file's place, would otherwise pass with
 #   its check failed.
 decrypt_once() {
     local said err rc nl=$'\n'
@@ -1344,10 +1353,13 @@ decrypt_once() {
             *"${nl}[GNUPG:] PLAINTEXT "*"${nl}[GNUPG:] BEGIN_DECRYPTION$nl"*) ;;
             *"${nl}[GNUPG:] DECRYPTION_OKAY$nl"*)
                 test "$kind" = legacy || return 0
-                # Its first number is 0 for data with no integrity
-                # check.
+                # Its first number is 0 where the data has no check
+                # of that kind, and its second is the cipher: 1 to 4
+                # are the old ones.  Newer versions of gpg write a
+                # third number after those.
                 case "$said" in
-                    *"${nl}[GNUPG:] DECRYPTION_INFO 0 "*) return 0 ;;
+                    *"${nl}[GNUPG:] DECRYPTION_INFO 0 "[1234]"$nl"*) return 0 ;;
+                    *"${nl}[GNUPG:] DECRYPTION_INFO 0 "[1234]" "*) return 0 ;;
                 esac
                 ;;
         esac
@@ -1457,9 +1469,10 @@ open_key() {
         esac
         # gpg stops the terminal's echo while it asks, and leaves it
         # stopped if a signal ends it there.  That can end ttp too
-        # (Control-C), or gpg alone (Control-\, which bash ignores):
-        # either way ttp is about to exit, and its exit handler puts
-        # the terminal back.
+        # (Control-C), or gpg and not ttp (Control-\, which ttp
+        # catches; what gpg says as it goes is lost with the shells
+        # that ttp runs it in).  Either way ttp is about to exit, and
+        # its exit handler puts the terminal back.
         tty_state=$( { stty -g < "$ttydev"; } 2> /dev/null)
         secret=$(decrypt_with "$keydir/$1.gpg")
         rc=$?

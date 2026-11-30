@@ -1634,14 +1634,16 @@ check "-xr, the key file swapped for a file that isn't encrypted: left as it was
 rm -f "$tmp/config/ttp/swapr.gpg" "$tmp/swapr.before" "$tmp/config/ttp/swapnew.gpg"
 # For a legacy key, gpg is told to go on without an integrity check.  If
 # the file it then reads is one of today's, with a check that fails
-# because the file was changed, gpg goes on all the same, and reports
-# that it decrypted it.  It also says which kind it decrypted: with no
-# check (0) or with one (2).  The first stand-in reads the changed key
-# file of an earlier test in the legacy file's place; the second says
-# each of the two.
+# because the file was changed, gpg before 2.5 goes on all the same,
+# and reports that it decrypted it.  It also says what it decrypted:
+# first whether it had a check of that kind (2) or not (0), then the
+# cipher, of which 1 to 4 are the old ones that a legacy key has, and
+# newer versions a third number.  The first stand-in reads the changed
+# key file of an earlier test in the legacy file's place; the second
+# says what the test has it say.
 legacy_key "$tmp/config/ttp/swaplegacy.gpg"
 cp "$tmp/changed.backup" "$tmp/swapped.gpg"
-check_contains "the stand-in decrypts a changed key file when told to go on" "DECRYPTION_OKAY" \
+check_contains "the stand-in reads a key file of today's in the legacy file's place" "[GNUPG:] DECRYPTION_INFO 2 " \
     "$(printf 'test-passphrase\n' | "$tmp/swapbin/gpg" --batch --pinentry-mode loopback -q --passphrase-fd 0 \
         --ignore-mdc-error --status-fd 1 -o "$tmp/swapped.out" --yes -d "$tmp/config/ttp/swaplegacy.gpg" 2> /dev/null)"
 printf 'test-passphrase\n' > "$tmp/answers"
@@ -1653,18 +1655,23 @@ check "a legacy key file swapped for a changed one of today's: the key couldn't 
     "$prog: couldn't decrypt swaplegacy's key" "$(printf '%s\n' "$out" | tail -n 1)"
 check "a legacy key file swapped for a changed one of today's: no code" no \
     "$(printf '%s\n' "$out" | grep -q '^[0-9]\{6\}$' && echo yes || echo no)"
-printf '%s\n' '[GNUPG:] BEGIN_DECRYPTION' '[GNUPG:] DECRYPTION_INFO 2 9 0' '[GNUPG:] PLAINTEXT 62 0 ' \
-    '[GNUPG:] DECRYPTION_OKAY' '[GNUPG:] END_DECRYPTION' > "$tmp/gpg-said"
-printf 'test-passphrase\n' > "$tmp/answers"
-out=$(noagent='' keydir=$tmp/config/ttp ttydev=$tmp/answers gpgcmd=$tmp/saidbin/gpg main -n -x swaplegacy 2>&1)
-check "a legacy key file that gpg says had an integrity check: no code" "1 no" \
-    "$? $(printf '%s\n' "$out" | grep -q '^[0-9]\{6\}$' && echo yes || echo no)"
-printf '%s\n' '[GNUPG:] BEGIN_DECRYPTION' '[GNUPG:] DECRYPTION_INFO 0 3' '[GNUPG:] PLAINTEXT 62 0 ' \
-    '[GNUPG:] DECRYPTION_OKAY' '[GNUPG:] END_DECRYPTION' > "$tmp/gpg-said"
-printf 'test-passphrase\n' > "$tmp/answers"
-out=$(noagent='' keydir=$tmp/config/ttp ttydev=$tmp/answers gpgcmd=$tmp/saidbin/gpg main -n -x swaplegacy 2>&1)
-check "a legacy key file that gpg says had none: a code" "0 6" \
-    "$? $(printf '%s\n' "$out" | tail -n 1 | tr -d '\n' | wc -c | tr -d ' ')"
+# said_of_legacy INFO: run ttp on the legacy key file with a gpg that
+# says INFO of what it decrypted, and print how ttp ended and whether
+# it gave a code.
+said_of_legacy() {
+    printf '%s\n' '[GNUPG:] BEGIN_DECRYPTION' "[GNUPG:] DECRYPTION_INFO $1" '[GNUPG:] PLAINTEXT 62 0 ' \
+        '[GNUPG:] DECRYPTION_OKAY' '[GNUPG:] END_DECRYPTION' > "$tmp/gpg-said"
+    printf 'test-passphrase\n' > "$tmp/answers"
+    out=$(noagent='' keydir=$tmp/config/ttp ttydev=$tmp/answers gpgcmd=$tmp/saidbin/gpg main -n -x swaplegacy 2>&1)
+    echo "$? $(printf '%s\n' "$out" | grep -c '^[0-9]\{6\}$')"
+}
+check "a legacy key file that gpg says had an integrity check: no code" "1 0" "$(said_of_legacy "2 9 0")"
+check "a legacy key file that gpg says was in its newer form: no code" "1 0" "$(said_of_legacy "0 9 2")"
+check "a legacy key file that gpg says had no check, and a cipher of today's: no code" "1 0" "$(said_of_legacy "0 9 0")"
+check "a legacy key file that gpg says had no check, and an old cipher: a code" "0 1" "$(said_of_legacy "0 3 0")"
+check "a legacy key file that an older gpg says the same of, in two numbers: a code" "0 1" "$(said_of_legacy "0 3")"
+check "a legacy key file that gpg says had no check, and a cipher with two digits: no code" "1 0" \
+    "$(said_of_legacy "0 30 0")"
 rm -f "$tmp/config/ttp/swaplegacy.gpg" "$tmp/swapped.out"
 # The two messages that name a key file show its name without control
 # characters, as every other message does: here a foreign file and one
@@ -3708,11 +3715,12 @@ rm -f "$tmp/config/ttp/cased.gpg"
 # A prompt that is stopped by a signal leaves the terminal as it was: the
 # exit handler hands stty the state that was saved before the prompt.
 # It does that only when the terminal is as such a prompt leaves it,
-# taking whole lines and not showing them.  When it shows them, there
-# is nothing to do.  When it doesn't take whole lines, another program
-# has it by now, as when ttp was stopped at the prompt and is killed
-# from its shell: then ttp must not change it, and could not without
-# being stopped for it.  The terminal here is a FIFO, so that ttp waits
+# taking whole lines and not showing them, and was otherwise before.
+# When it shows them, there is nothing to do, nor when it never did.
+# When it doesn't take whole lines, another program has it by now, as
+# when ttp was stopped at the prompt and is killed from its shell: then
+# ttp must not change it, and could not without being stopped for it.
+# The terminal here is a FIFO, so that ttp waits
 # at the prompt, and stty a stand-in that records what it is asked and
 # says what the test would have the terminal be.
 mkdir -p "$tmp/sttybin"
@@ -3720,15 +3728,16 @@ cat > "$tmp/sttybin/stty" <<EOF
 #!/bin/sh
 echo "\$*" >> "$tmp/stty-args"
 case "\$1" in
-    -g) echo saved-state ;;
+    -g) cat "$tmp/stty-state" ;;
     -a) cat "$tmp/stty-now" ;;
 esac
 EOF
 chmod +x "$tmp/sttybin/stty"
 if mkfifo "$tmp/fifo" 2> /dev/null; then
-    for now in "left by the prompt" "showing what is typed" "another program's"; do
+    for now in "left by the prompt" "showing what is typed" "another program's" "as it was before the prompt"; do
+        echo saved-state > "$tmp/stty-state"
         case $now in
-            left*) printf '%s\n' 'speed 38400 baud; line = 0;' 'intr = ^C; eof = ^D;' \
+            left*|as*) printf '%s\n' 'speed 38400 baud; line = 0;' 'intr = ^C; eof = ^D;' \
                 'isig icanon iexten -echo echoe echok -echonl' > "$tmp/stty-now" ;;
             showing*) printf '%s\n' 'speed 38400 baud; line = 0;' 'intr = ^C; eof = ^D;' \
                 'isig icanon iexten echo echoe echok -echonl' > "$tmp/stty-now" ;;
@@ -3746,6 +3755,12 @@ if mkfifo "$tmp/fifo" 2> /dev/null; then
             grep -q -e -g "$tmp/stty-args" && break
             sleep 0.1 2> /dev/null || sleep 1
         done
+        # The prompt changes the terminal, unless it wasn't showing what
+        # is typed to begin with (as in a shell inside Emacs).
+        case $now in
+            as*) ;;
+            *) echo state-now > "$tmp/stty-state" ;;
+        esac
         sleep 1
         # It should go at once.  If the tests were started with the signal
         # ignored it never will, so don't wait for it for ever.  (Older bash
@@ -3762,7 +3777,8 @@ if mkfifo "$tmp/fifo" 2> /dev/null; then
         check "a prompt stopped by a signal, the terminal $now: killed by it" 143 "$?"
         exec 9>&-
         case $now in
-            left*) set -- "-g"$'\n'"-a"$'\n'"saved-state" ;;
+            left*) set -- "-g"$'\n'"-a"$'\n'"-g"$'\n'"saved-state" ;;
+            as*) set -- "-g"$'\n'"-a"$'\n'"-g" ;;
             *) set -- "-g"$'\n'"-a" ;;
         esac
         check "a prompt stopped by a signal, the terminal $now: what stty was asked" "$1" "$(cat "$tmp/stty-args")"
@@ -3839,9 +3855,9 @@ if command -v python3 > /dev/null; then
             sh "$BASH" "$ttp" "$agenthome"
         check "Control-C at gpg's prompt, ttp's input elsewhere: ends ttp, and the terminal echoes again" \
             "status 130 0" "$(printf '%s\n' "$out" | grep -o 'status [0-9]*') $(printf '%s\n' "$out" | grep -x '[01]')"
-        # Control-\ ends gpg and not ttp, as bash takes no notice of it.
-        # ttp says that the key couldn't be decrypted, and puts the
-        # terminal right as it goes.
+        # Control-\ ends gpg, and not ttp, which catches it.  ttp says
+        # that the key couldn't be decrypted, and puts the terminal
+        # right as it goes.
         # shellcheck disable=SC2016
         on_terminal -s 'Enter passphrase: ' $'\034' -- sh -c \
             'trap : INT QUIT; env GNUPGHOME="$3" "$1" "$2" -x demo; echo "status $?"; stty -a | tr " ;" "\n\n" | grep -c -x -e -echo; :' \
