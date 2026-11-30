@@ -53,9 +53,10 @@ fi
 # Labels and names arrive from QR codes and pasted URIs, and bash's
 # handling of multibyte text goes wrong on bytes that aren't valid in
 # the locale's encoding.  Of what ttp runs, only gpg needs the locale,
-# and only where it asks for the passphrase itself: what it makes of
-# the bytes typed there depends on the locale's idea of a character.
-# So that part of the locale is kept for it.
+# and only where it asks for the passphrase itself: with gpg 2.2 and
+# older, what it makes of the bytes typed there depends on the
+# locale's idea of a character.  So that part of the locale is kept
+# for it.
 user_ctype=${LC_ALL:-${LC_CTYPE:-$LANG}}
 LC_ALL=C
 
@@ -1267,39 +1268,84 @@ pass_forms() {
 # line.  gpg runs in the C locale so that its messages can be told apart.
 #
 # With no $2, gpg asks for the passphrase itself, on the terminal, as
-# it did for ttp 1.2 and before.  What it makes of the bytes typed
-# there depends on the locale's idea of a character, so it is given
-# that as ttp found it, and the C locale for its messages only.  bash
-# may warn of a locale that isn't installed, which is nothing new to
-# say here.
+# it did for ttp 1.2 and before.  With gpg 2.2 and older, what it
+# makes of the bytes typed there depends on the locale's idea of a
+# character, so it is given the character type that the locale
+# variables named when ttp started, and the C locale for its messages
+# only.  bash may warn of a locale that isn't installed, which is
+# nothing new to say here.
+#
+# That gpg succeeds is not enough to use what it prints.  The file was
+# looked at before this, by key_kind, but gpg reads it again here, and
+# it may be another file by now; and gpg makes what it can of a file.
+# So gpg is also asked for its own account of what it does, apart from
+# its messages (--status-fd).  What it prints is used only if that
+# says it decrypted the file, and names no public key that the file
+# was encrypted to: then the key that decrypted it came from the
+# passphrase.
 decrypt_once() {
-    local err
+    local said err rc nl=$'\n'
     {
-        # fd 5 takes the key past the capture of gpg's messages.
-        if test $# -gt 1; then
-            err=$(printf '%s\n' "$2" | LC_ALL=C "$gpgcmd" "${decrypt_opts[@]}" -d "$1" 2>&1 >&5)
-        else
-            err=$(
-                {
-                    unset LC_ALL
-                    export LC_CTYPE="$user_ctype" LC_MESSAGES=C
-                } 2> /dev/null
-                exec "$gpgcmd" "${decrypt_opts[@]}" -d "$1" 2>&1 >&5
-            )
-        fi
-    } 5>&1 && return 0
-    # The second is how a gpg 2.2 says it of a key file in gpg's newer
-    # (OCB) form, if it reports the wrong passphrase where it first
-    # meets it, at the file's wrapped key.  (By its source, GnuPG
+        # fd 5 takes the key past both captures.  The outer one starts
+        # with gpg's account, from fd 6; ttp adds a line of its own
+        # with how gpg ended, and gpg's messages.
+        said=$(
+            {
+                if test $# -gt 1; then
+                    err=$(printf '%s\n' "$2" |
+                        LC_ALL=C "$gpgcmd" "${decrypt_opts[@]}" --status-fd 6 -d "$1" 2>&1 >&5 6>&7)
+                else
+                    err=$(
+                        {
+                            unset LC_ALL
+                            export LC_CTYPE="$user_ctype" LC_MESSAGES=C
+                        } 2> /dev/null
+                        exec "$gpgcmd" "${decrypt_opts[@]}" --status-fd 6 -d "$1" 2>&1 >&5 6>&7
+                    )
+                fi
+                rc=$?
+            } 7>&1
+            printf '\nended %s\n%s' "$rc" "$err"
+        )
+    } 5>&1
+    err=${said#*"${nl}ended "}
+    said=$nl${said%%"${nl}ended "*}$nl
+    rc=${err%%"$nl"*}
+    err=${err#"$rc"}
+    err=${err#"$nl"}
+    if test "$rc" = 0; then
+        case "$said" in
+            *"${nl}[GNUPG:] ENC_TO "*) ;;
+            *"${nl}[GNUPG:] DECRYPTION_OKAY$nl"*) return 0 ;;
+        esac
+        printf "%s: gpg didn't report that it decrypted %s with a passphrase, so %s won't use what it printed; if the file was being changed just now, try again\n" \
+            "$prog" "$(printable "$1")" "$prog" >&2
+        return 2
+    fi
+    # gpg ends in the same words when it had no passphrase to try:
+    # where it asks for one itself, and the question was cancelled
+    # (Control-D), or gpg-agent, through which it asks, failed.  It
+    # says which first, in these words in every version from 2.1 on.
+    #
+    # The third pattern is how a gpg 2.2 says it of a key file in gpg's
+    # newer (OCB) form, if it reports the wrong passphrase where it
+    # first meets it, at the file's wrapped key.  (By its source, GnuPG
     # 2.2.27 doesn't report it there, and what it says later is what
     # gpg says of a damaged file: with that gpg, a wrong passphrase for
     # such a key file is reported as a file that couldn't be
     # decrypted.)
     case "$err" in
+        *"cancelled by user"*|*"problem with the agent"*) ;;
         *"decryption failed: Bad session key"*) return 1 ;;
         *"encrypted session key failed"*) return 1 ;;
     esac
     test -z "$err" || printf '%s\n' "$err" >&2
+    case "$err" in
+        *"problem with the agent"*)
+            printf "%s: gpg asks for the passphrase through gpg-agent; with -n first, %s asks for it itself\n" \
+                "$prog" "$prog" >&2
+            ;;
+    esac
     return 2
 }
 
@@ -1358,10 +1404,12 @@ decrypt_with() {
 # Decrypt service $1's key into $secret, or say what went wrong and
 # exit.  gpg asks for the passphrase; with -n ttp asks, into $pass.
 open_key() {
+    local rc
     if test -n "$noagent"; then
         need_tty
         { ask_pass "Passphrase: " || exit 1; } 3< "$ttydev" || exit 1
         secret=$(decrypt_with "$keydir/$1.gpg" "$pass")
+        rc=$?
     else
         # gnome-keyring can remember what gpg-agent is given for as
         # long as you are logged in.
@@ -1374,9 +1422,14 @@ open_key() {
                 echo "          gsettings set org.gnome.crypto.cache gpg-cache-method idle" >&2
                 ;;
         esac
+        # gpg stops the terminal's echo while it asks, and leaves it
+        # stopped if a signal ends it there.  For the exit handler.
+        tty_state=$( { stty -g < "$ttydev"; } 2> /dev/null)
         secret=$(decrypt_with "$keydir/$1.gpg")
+        rc=$?
+        tty_state=
     fi
-    case $? in
+    case $rc in
         0) ;;
         1)
             printf "%s: that passphrase doesn't open %s's key\n" "$prog" "$(printable "$1")" >&2
@@ -1677,24 +1730,27 @@ completion() {
             IFS= read -r -d '' script <<'EOF'
 # bash completion for ttp.  In ~/.bashrc: eval "$(ttp --completion bash)"
 _ttp() {
-    local cur=${COMP_WORDS[COMP_CWORD]//\\/} arg=1 dir f w
+    local cur=${COMP_WORDS[COMP_CWORD]//\\/} arg=1 n=-n x=-x dir f w
     local -a words=()
     COMPREPLY=()
-    # "ttp -n ..." and "ttp -x ..." work like "ttp ...".
+    # "ttp -n ..." and "ttp -x ..." work like "ttp ...", but for the
+    # flags that only come first; and each of the two can follow the
+    # other.
     while test "$arg" -lt "$COMP_CWORD"; do
         case ${COMP_WORDS[arg]} in
-            -n|-x) arg=$((arg + 1)) ;;
+            -n) n= ;;
+            -x) x= ;;
             *) break ;;
         esac
+        arg=$((arg + 1))
     done
     if test "$COMP_CWORD" -eq "$arg"; then
         case $cur in
             -*)
-                if test "$arg" = 1; then
-                    words=(-n -x -c -v -r -R -C -l --version --completion)
-                else
-                    words=(-c -v -r -R -C -l)
-                fi
+                words=(-c -v -r -R -C -l)
+                test -z "$x" || words=("$x" "${words[@]}")
+                test -z "$n" || words=("$n" "${words[@]}")
+                test "$arg" != 1 || words+=(--version --completion)
                 ;;
         esac
     elif test "$COMP_CWORD" -eq $((arg + 1)); then
@@ -1734,7 +1790,7 @@ EOF
 # zsh completion for ttp.  In ~/.zshrc, after compinit:
 #   source <(ttp --completion zsh)
 _ttp() {
-    local dir=${XDG_CONFIG_HOME:-$HOME/.config}/ttp arg=2
+    local dir=${XDG_CONFIG_HOME:-$HOME/.config}/ttp arg=2 n=1 x=1
     local -a names options
     names=($dir/*.gpg(N-.:t:r))
     options=(
@@ -1745,16 +1801,27 @@ _ttp() {
         '-C:import all keys from a Google Authenticator export'
         '-l:list services'
     )
-    # "ttp -n ..." and "ttp -x ..." work like "ttp ...".
+    # "ttp -n ..." and "ttp -x ..." work like "ttp ...", but for the
+    # flags that only come first; and each of the two can follow the
+    # other.
     while (( arg < CURRENT )) && [[ ${words[arg]} == -[nx] ]]; do
+        if [[ ${words[arg]} == -n ]]; then
+            n=0
+        else
+            x=0
+        fi
         (( arg++ ))
     done
     if (( CURRENT == arg )); then
         if [[ $PREFIX == -* ]]; then
+            if (( n )); then
+                options+=('-n:ask for the passphrase without gpg-agent')
+            fi
+            if (( x )); then
+                options+=('-x:print codes and type keys, without X11 or Wayland')
+            fi
             if (( arg == 2 )); then
                 options+=(
-                    '-n:ask for the passphrase without gpg-agent'
-                    '-x:print codes and type keys, without X11 or Wayland'
                     '--version:print ttp'"'"'s version'
                     '--completion:print a shell completion script'
                 )

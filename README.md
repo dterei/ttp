@@ -56,7 +56,7 @@ your passphrase, and not at all with `ttp -n` (see below).
 | [`qrencode`](https://fukuchi.org/works/qrencode/) | `-v`: showing a key as a QR code. | `-v` doesn't work. |
 | `display` (from [ImageMagick](https://imagemagick.org/)), `xv` or `xloadimage` | `-v`: showing the QR code in a window (X11 only). | The QR code is drawn in the terminal. |
 | `sync` | Writing a new key file to disk before it replaces the old one. | A power cut just after saving a key could lose it. |
-| `stty` | Turning the terminal's echo back on if you interrupt a passphrase prompt (bash older than 4.4 doesn't). | You type `stty echo` yourself. |
+| `stty` | Turning the terminal's echo back on if you interrupt a passphrase prompt (gpg doesn't, and neither does bash older than 4.4). | You type `stty echo` yourself. |
 | `gsettings` (GNOME) | Warning you if GNOME is set to cache your GPG passphrase indefinitely. | The check is skipped. |
 
 `sync` and `stty` also come with every Linux distribution and macOS.
@@ -93,13 +93,15 @@ on your system. Where it does (GnuPG 2.5.24 on macOS, for one), a second
 With `-n` first (`ttp -n github`, `ttp -n -x github`, `ttp -n -v
 github`), `ttp` asks for the passphrase itself and hands it straight to
 gpg. gpg-agent is then not used at all, so nothing can remember the
-passphrase, and it is asked for every time. `ttp` also reads a
-passphrase a little differently from gpg's own prompt, which turns a tab
-into a space, drops control characters, and stops at 255 characters
-(and, with GnuPG 2.2 on macOS, drops parts of many characters that
-aren't ASCII); if your passphrase has any of those in it, a key that
-`ttp` saved may open only with `-n`. The other modes (`-r`, `-R`, `-c` and `-C`) always ask
-as `-n` does, as they check the passphrase or use it more than once.
+passphrase, and it is asked for every time; and it works where
+gpg-agent can't be started. `ttp` also reads a passphrase a little
+differently from gpg's own prompt, which turns a tab into a space,
+drops control characters, and takes no passphrase longer than 255
+bytes (and, with GnuPG 2.2 and older, in some locales, those of macOS
+among them, drops parts of many characters that aren't ASCII); if your
+passphrase has any of those in it, a key that `ttp` saved may open only
+with `-n`. The other modes (`-r`, `-R`, `-c` and `-C`) always ask as
+`-n` does, as they check the passphrase or use it more than once.
 `ttp`'s own prompt is on the terminal wherever its output and messages
 are sent, so it still shows with `ttp -n -x github 2> /dev/null`.
 
