@@ -3905,15 +3905,17 @@ if command -v python3 > /dev/null; then
         # Control-\ does nothing there.  It would end gpg, with the
         # terminal left not echoing (and it ended the bash of macOS as
         # well), so ttp has the signal ignored, by itself and by what it
-        # runs.  The terminal drops what was typed before it, so the
-        # passphrase after it is the whole answer.
+        # runs.  gpg goes on to take an answer: a wrong passphrase
+        # here, as an agent that remembers the right one would not ask
+        # for it in the checks that follow.
         # shellcheck disable=SC2016
-        on_terminal -s 'Enter passphrase: ' $'\034test-passphrase' -- sh -c \
+        on_terminal -s 'Enter passphrase: ' $'\034not-the-passphrase' -- sh -c \
             'trap : INT QUIT; env GNUPGHOME="$3" "$1" "$2" -x demo; echo "status $?"; stty -a | tr " ;" "\n\n" | grep -c -x -e -echo; :' \
             sh "$BASH" "$ttp" "$agenthome"
-        check "Control-\\ at gpg's prompt, then the passphrase: a code, and the terminal echoes" \
-            "1 status 0 0" \
-            "$(printf '%s\n' "$out" | grep -c -E '(^| )[0-9]{6}$') $(printf '%s\n' "$out" | grep -o 'status [0-9]*') $(printf '%s\n' "$out" | grep -x '[01]')"
+        check_contains "Control-\\ at gpg's prompt, then a wrong passphrase: gpg takes it for the answer" \
+            "ttp: that passphrase doesn't open demo's key" "$out"
+        check "Control-\\ at gpg's prompt, then a wrong passphrase: ttp ends, and the terminal echoes" \
+            "status 1 0" "$(printf '%s\n' "$out" | grep -o 'status [0-9]*') $(printf '%s\n' "$out" | grep -x '[01]')"
         on_terminal -s 'Enter passphrase: ' not-the-passphrase -- env GNUPGHOME="$agenthome" "$BASH" "$ttp" -x demo
         check_contains "on a terminal, without -n, a wrong passphrase: gpg asks" "Enter passphrase: " "$out"
         check_contains "on a terminal, without -n, a wrong passphrase: called that" \
