@@ -3735,9 +3735,35 @@ case "\$1" in
 esac
 EOF
 chmod +x "$tmp/sttybin/stty"
+# gpg can be ended at its own prompt without ttp, by a signal sent to it
+# alone.  Then it is ttp, as it goes, that puts the terminal back.  This
+# stand-in for gpg has the other one report a changed terminal, as
+# gpg's prompt changes it, and is then killed.
+mkdir -p "$tmp/diesbin"
+cat > "$tmp/diesbin/gpg" <<EOF
+#!/bin/sh
+case " \$* " in
+    *" -d "*)
+        echo state-now > "$tmp/stty-state"
+        kill -KILL \$\$
+        ;;
+esac
+exec "$real_gpg" "\$@"
+EOF
+chmod +x "$tmp/diesbin/gpg"
+echo saved-state > "$tmp/stty-state"
+echo 'isig icanon iexten -echo echoe echok -echonl' > "$tmp/stty-now"
+: > "$tmp/stty-args"
+out=$(PATH="$tmp/sttybin:$PATH" noagent='' keydir=$tmp/config/ttp ttydev=$tmp/answers gpgcmd=$tmp/diesbin/gpg \
+    main -x demo 2>&1)
+check "gpg killed at its prompt: exit status" 1 "$?"
+check_contains "gpg killed at its prompt: ttp says that it couldn't decrypt the key" \
+    "$prog: couldn't decrypt demo's key" "$out"
+check "gpg killed at its prompt: the terminal is put back as it was" "-g"$'\n'"-a"$'\n'"-g"$'\n'"saved-state" \
+    "$(cat "$tmp/stty-args")"
 if mkfifo "$tmp/fifo" 2> /dev/null; then
     for now in "left by the prompt" "showing what is typed" "another program's" "as it was before the prompt" \
-        "that stty can't read by then"; do
+        "that stty can't read by then" "that is gone by then"; do
         echo saved-state > "$tmp/stty-state"
         case $now in
             that*) rm -f "$tmp/stty-now" ;;
@@ -3766,6 +3792,11 @@ if mkfifo "$tmp/fifo" 2> /dev/null; then
             *) echo state-now > "$tmp/stty-state" ;;
         esac
         sleep 1
+        # A terminal that is gone can't be opened again, though ttp
+        # still has it open from before.
+        case $now in
+            *gone*) rm -f "$tmp/fifo" ;;
+        esac
         # It should go at once.  If the tests were started with the signal
         # ignored it never will, so don't wait for it for ever.  (Older bash
         # says on stderr that the job was terminated.)
@@ -3783,14 +3814,19 @@ if mkfifo "$tmp/fifo" 2> /dev/null; then
         case $now in
             left*) set -- "-g"$'\n'"-a"$'\n'"-g"$'\n'"saved-state" ;;
             as*) set -- "-g"$'\n'"-a"$'\n'"-g" ;;
+            *gone*) set -- "-g" ;;
             *) set -- "-g"$'\n'"-a" ;;
         esac
         check "a prompt stopped by a signal, the terminal $now: what stty was asked" "$1" "$(cat "$tmp/stty-args")"
+        # The stand-in complains of the file it can't read, as stty does
+        # of a terminal that it can't, and bash of one that it can't
+        # open.  ttp passes none of that on.
+        case $now in
+            that*) check "a prompt stopped by a signal, the terminal $now: ttp says nothing of it" 0 \
+                "$(grep -c -e stty -e fifo "$tmp/fifo-err")" ;;
+        esac
     done
-    # The stand-in complains of the file it couldn't read, as stty does
-    # of a terminal that is gone.  ttp passes none of that on.
-    check "a prompt stopped by a signal, the terminal that stty can't read by then: ttp says nothing of it" 0 \
-        "$(grep -c stty "$tmp/fifo-err")"
+    mkfifo "$tmp/fifo" 2> /dev/null
 else
     echo "  (can't make a FIFO; skipping the test of an interrupted prompt)"
 fi
@@ -3863,17 +3899,18 @@ if command -v python3 > /dev/null; then
             sh "$BASH" "$ttp" "$agenthome"
         check "Control-C at gpg's prompt, ttp's input elsewhere: ends ttp, and the terminal echoes again" \
             "status 130 0" "$(printf '%s\n' "$out" | grep -o 'status [0-9]*') $(printf '%s\n' "$out" | grep -x '[01]')"
-        # Control-\ ends gpg, and not ttp, which catches it.  ttp says
-        # that the key couldn't be decrypted, and puts the terminal
-        # right as it goes.
+        # Control-\ does nothing there.  It would end gpg, with the
+        # terminal left not echoing (and it ended the bash of macOS as
+        # well), so ttp has the signal ignored, by itself and by what it
+        # runs.  The terminal drops what was typed before it, so the
+        # passphrase after it is the whole answer.
         # shellcheck disable=SC2016
-        on_terminal -s 'Enter passphrase: ' $'\034' -- sh -c \
+        on_terminal -s 'Enter passphrase: ' $'\034test-passphrase' -- sh -c \
             'trap : INT QUIT; env GNUPGHOME="$3" "$1" "$2" -x demo; echo "status $?"; stty -a | tr " ;" "\n\n" | grep -c -x -e -echo; :' \
             sh "$BASH" "$ttp" "$agenthome"
-        check_contains "Control-\\ at gpg's prompt: ttp says that it couldn't decrypt the key" \
-            "ttp: couldn't decrypt demo's key" "$out"
-        check "Control-\\ at gpg's prompt: ttp ends, and the terminal echoes again" \
-            "status 1 0" "$(printf '%s\n' "$out" | grep -o 'status [0-9]*') $(printf '%s\n' "$out" | grep -x '[01]')"
+        check "Control-\\ at gpg's prompt, then the passphrase: a code, and the terminal echoes" \
+            "1 status 0 0" \
+            "$(printf '%s\n' "$out" | grep -c -E '(^| )[0-9]{6}$') $(printf '%s\n' "$out" | grep -o 'status [0-9]*') $(printf '%s\n' "$out" | grep -x '[01]')"
         on_terminal -s 'Enter passphrase: ' not-the-passphrase -- env GNUPGHOME="$agenthome" "$BASH" "$ttp" -x demo
         check_contains "on a terminal, without -n, a wrong passphrase: gpg asks" "Enter passphrase: " "$out"
         check_contains "on a terminal, without -n, a wrong passphrase: called that" \

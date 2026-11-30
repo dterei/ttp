@@ -1474,10 +1474,9 @@ open_key() {
         esac
         # gpg stops the terminal's echo while it asks, and leaves it
         # stopped if a signal ends it there.  That can end ttp too
-        # (Control-C), or gpg and not ttp (Control-\, which ttp
-        # catches; what gpg says as it goes is lost with the shells
-        # that ttp runs it in).  Either way ttp is about to exit, and
-        # its exit handler puts the terminal back.
+        # (Control-C), or gpg and not ttp (a signal sent to gpg alone).
+        # Either way ttp is about to exit, and its exit handler puts
+        # the terminal back.
         tty_state=$( { stty -g < "$ttydev"; } 2> /dev/null)
         secret=$(decrypt_with "$keydir/$1.gpg")
         rc=$?
@@ -1922,12 +1921,13 @@ main() {
     # Never write a core dump, which could hold a key.
     ulimit -c 0 2> /dev/null
     trap on_exit EXIT
-    # Control-\ is for the program that ttp is running, such as gpg at
-    # its prompt, and not for ttp, which has to tidy up after it.  bash
-    # takes no notice of that signal by itself, but the bash of macOS
-    # was ended by it in the tests, with the terminal left as gpg had
-    # it.  A signal that is caught, as here, still ends those programs.
-    trap : QUIT
+    # Control-\ would end gpg at its prompt, with the terminal left not
+    # showing what is typed.  bash takes no notice of that signal by
+    # itself, but the bash of macOS was ended by it as well in the
+    # tests.  So ttp has it ignored outright, which the programs it
+    # runs inherit: Control-\ does nothing while ttp runs.  (Catching
+    # the signal instead would end a read in POSIX mode.)
+    trap '' QUIT
 
     # macOS has its own clipboard, and X11 programs there can't show a
     # window or see the screen without an X server of their own.
