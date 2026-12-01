@@ -15,24 +15,45 @@ on:
 permissions:
   contents: read
 
+env:
+  TAG: ${{ github.event.release.tag_name || inputs.tag }}
+
 jobs:
-  assets:
+  # The tests run in a job of their own, so that nothing they install or
+  # run has the permissions the next job needs to publish.
+  test:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write     # upload files to the release
-      id-token: write     # sign the attestation
-      attestations: write # store the attestation
-    env:
-      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    timeout-minutes: 15
+    outputs:
+      commit: ${{ steps.commit.outputs.sha }}
     steps:
       - uses: actions/checkout@v5
         with:
           ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+      - name: Note the commit
+        id: commit
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - name: Run tests
         run: |
           sudo apt-get update
-          sudo apt-get install -y oathtool
+          sudo apt-get install -y oathtool zsh
           /bin/bash test/run-tests.sh
+
+  assets:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write     # upload files to the release
+      id-token: write     # sign the attestation
+      attestations: write # store the attestation
+    steps:
+      # The commit the tests ran on, in case the tag has moved since.
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.test.outputs.commit }}
+          persist-credentials: false
       - name: Set the version
         # ttp --version prints "dev" except in a release, where it prints
         # the release's version.  Only plain version tags are accepted, so
@@ -53,4 +74,5 @@ jobs:
       - name: Attach files to the release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: gh release upload "$TAG" ttp SHA256SUMS --clobber
