@@ -1260,6 +1260,27 @@ esac
 # -r and -R can't upgrade it, so -l doesn't say to.
 "$BASH" "$ttp" -l > /dev/null 2> "$tmp/stderr"
 check "AES file with no integrity check: -l doesn't say to upgrade it" "" "$(cat "$tmp/stderr")"
+# gpg before 2.2.8 refused such a file only under some ciphers.  Under
+# one with blocks of 64 bits, as the four old ones have, or under
+# Twofish, it warned, printed what it decrypted and ended well.  This
+# file names Twofish, and holds the RFC key under the test passphrase:
+# gpg 2.1.11 saved it, told to leave the integrity check out.  ttp uses
+# what gpg prints only if gpg reports that the check passed, so with
+# any gpg it gives no code from this file, and says of it what it says
+# of the other.
+printf '\214\015\004\012\003\002\074\017\003\376\333\120\002\041\140\311\073\255\117\376\047\043\104\042\172\272\222\111\113\316\227\143\336\031\276\332\244\371\276\061\355\324\211\032\145\003\113\174\347\355\147\101\377\244\272\340\073\141\232\337\063\353\174\057\047\275\077\270\134\123\062\110\033\227\314\177' \
+    > "$tmp/config/ttp/twofish.gpg"
+check_kind "Twofish file with no integrity check: not a legacy key" unchecked "$tmp/config/ttp/twofish.gpg"
+run -x twofish
+check "Twofish file with no integrity check: exit status" 1 "$rc"
+check_contains "Twofish file with no integrity check: says why" \
+    "ttp: $tmp/config/ttp/twofish.gpg has no integrity check, so ttp won't use it" "$out"
+check "Twofish file with no integrity check: says that, that the key couldn't be decrypted, and no more of its own" \
+    "2 ttp: couldn't decrypt twofish's key" "$(printf '%s\n' "$out" | grep -c '^ttp: ') $(printf '%s\n' "$out" | tail -n 1)"
+case "${out//"$tmp"/}" in
+    *[0-9][0-9][0-9][0-9][0-9][0-9]*) fail "Twofish file with no integrity check: printed a code" "$out" ;;
+esac
+rm -f "$tmp/config/ttp/twofish.gpg"
 # A file with no integrity check is a legacy key whichever of the four
 # old ciphers its passphrase packet names, and with no other: not a
 # newer cipher, and not a number next to the old ones that stands for
@@ -1581,15 +1602,16 @@ done
 # does that with every file: the real key file is then no proof of a
 # passphrase either.  ttp doesn't go by how gpg ends alone: it has gpg
 # write an account of what it does (to fd 6), and that must say that
-# it decrypted the file.  When the stand-in says that as well, what
-# came out is still not a key.
+# it decrypted the file, and that what it decrypted passed its
+# integrity check.  When the stand-in says that as well, what came out
+# is still not a key.
 mkdir -p "$tmp/nullbin"
 cat > "$tmp/nullbin/gpg" <<EOF
 #!/bin/sh
 case " \$* " in
     *" -d "*)
         cat > /dev/null
-        test ! -e "$tmp/null-says-decrypted" || echo "[GNUPG:] DECRYPTION_OKAY" >&6
+        test ! -e "$tmp/null-says-decrypted" || printf '[GNUPG:] %s\n' DECRYPTION_OKAY GOODMDC >&6
         exit 0
         ;;
 esac
@@ -1703,14 +1725,96 @@ for way in "gpg asks" "ttp asks"; do
             "$prog: couldn't decrypt demo's key" "$(printf '%s\n' "$out" | tail -n 1)"
     done
 done
+# Nor is a key taken unless gpg says that what it decrypted passed its
+# integrity check.  gpg fails a file whose check fails, but can be set
+# to go on all the same (ignore-mdc-error in gpg.conf): until 2.5 it
+# then prints what it decrypted, reports that it decrypted the file,
+# and ends well.  What it doesn't report is that the check passed.
+# First a stand-in says what gpg says then.
+for way in "gpg asks" "ttp asks"; do
+    printf '%s\n' "${said_well[@]}" | grep -v GOODMDC > "$tmp/gpg-said"
+    printf 'test-passphrase\n' > "$tmp/answers"
+    case $way in
+        "gpg asks") out=$(noagent='' keydir=$tmp/config/ttp ttydev=$tmp/nowhere/tty gpgcmd=$tmp/saidbin/gpg main -x demo 2>&1) ;;
+        *) out=$(noagent='' keydir=$tmp/config/ttp ttydev=$tmp/answers gpgcmd=$tmp/saidbin/gpg main -n -x demo 2>&1) ;;
+    esac
+    check "a key file that gpg doesn't say passed its integrity check ($way): exit status" 1 "$?"
+    check "a key file that gpg doesn't say passed its integrity check ($way): says so, and that the key couldn't be decrypted" \
+        "$prog: gpg didn't report that $tmp/config/ttp/demo.gpg passed its integrity check, so $prog won't use what it printed"$'\n'"$prog: couldn't decrypt demo's key" \
+        "$(printf '%s\n' "$out" | tail -n 2)"
+    check "a key file that gpg doesn't say passed its integrity check ($way): no code" no \
+        "$(printf '%s\n' "$out" | grep -q '^[0-9]\{6\}$' && echo yes || echo no)"
+done
+# Then the real gpg, set so, with the changed key file of an earlier
+# test, from which it prints a key that isn't the one that was saved.
+# (gpg 2.5 fails such a file however it is set.)
+gpg_with_conf gpgignorebin ignore-mdc-error
+mkdir -p "$tmp/passed"
+cp "$tmp/changed.backup" "$tmp/passed/passed.gpg"
+got=$(printf 'test-passphrase\n' | "$tmp/gpgignorebin/gpg" --batch --pinentry-mode loopback -q --passphrase-fd 0 \
+    -d "$tmp/passed/passed.gpg" 2> /dev/null)
+got="$? $got"
+case $got in
+    "0 "*) check "gpg with ignore-mdc-error in its gpg.conf prints the changed key, and ends well" \
+        "0 ${key:0:25}X${key:26}" "$got" ;;
+esac
+printf 'test-passphrase\n' > "$tmp/answers"
+out=$(noagent='' keydir=$tmp/passed ttydev=$tmp/answers gpgcmd=$tmp/gpgignorebin/gpg main -n -x passed 2>&1)
+check "a changed key file, with ignore-mdc-error in gpg.conf: exit status" 1 "$?"
+check "a changed key file, with ignore-mdc-error in gpg.conf: the key couldn't be decrypted" \
+    "$prog: couldn't decrypt passed's key" "$(printf '%s\n' "$out" | tail -n 1)"
+check "a changed key file, with ignore-mdc-error in gpg.conf: no code" no \
+    "$(printf '%s\n' "$out" | grep -q '^[0-9]\{6\}$' && echo yes || echo no)"
+# Nor is the passphrase of a new key checked with it, or the key in
+# it saved again.
+printf '%s\n' test-passphrase test-passphrase test-passphrase > "$tmp/answers"
+out=$(keydir=$tmp/passed ttydev=$tmp/answers gpgcmd=$tmp/gpgignorebin/gpg main -xc passednew 2>&1 <<< "$key")
+check "-xc, the newest key file a changed one, with ignore-mdc-error in gpg.conf: nothing saved" "1 no" \
+    "$? $(test -e "$tmp/passed/passednew.gpg" && echo yes || echo no)"
+printf 'test-passphrase\n' > "$tmp/answers"
+out=$(keydir=$tmp/passed ttydev=$tmp/answers gpgcmd=$tmp/gpgignorebin/gpg main -xr passed 2>&1)
+check "-xr of a changed key file, with ignore-mdc-error in gpg.conf: left as it was" "1 same" \
+    "$? $(cmp -s "$tmp/changed.backup" "$tmp/passed/passed.gpg" && echo same || echo changed)"
+# What -c says then, with the stand-in, is what it says when gpg fails
+# for a reason of its own.  Nothing is said of moving the file, as
+# with BADMDC: gpg hasn't said that the file is at fault.
+printf '%s\n' "${said_well[@]}" | grep -v GOODMDC > "$tmp/gpg-said"
+printf '%s\n' test-passphrase test-passphrase test-passphrase > "$tmp/answers"
+out=$(keydir=$tmp/passed ttydev=$tmp/answers gpgcmd=$tmp/saidbin/gpg main -xc passednew 2>&1 <<< "$key")
+check "-xc, the newest key file one that gpg doesn't say passed its integrity check: nothing saved" "1 no" \
+    "$? $(test -e "$tmp/passed/passednew.gpg" && echo yes || echo no)"
+check "-xc, the newest key file one that gpg doesn't say passed its integrity check: says so, and no advice to move the file" \
+    "$prog: gpg didn't report that $tmp/passed/passed.gpg passed its integrity check, so $prog won't use what it printed"$'\n'"$prog: couldn't decrypt passed's key, your newest, to check the passphrase" \
+    "$(printf '%s\n' "$out" | tail -n 2)"
+# gpg before 2.2.8 went on by itself where data had no integrity check,
+# under some ciphers.  The stand-in says what such a gpg says of the
+# file with no check of an earlier test: ttp says of it what it says
+# with a gpg that fails the file, and no more.
+printf '%s\n' '[GNUPG:] NEED_PASSPHRASE_SYM 7 3 2' '[GNUPG:] BEGIN_DECRYPTION' '[GNUPG:] DECRYPTION_INFO 0 7' \
+    '[GNUPG:] PLAINTEXT 62 0 ' '[GNUPG:] PLAINTEXT_LENGTH 33' '[GNUPG:] DECRYPTION_OKAY' '[GNUPG:] END_DECRYPTION' \
+    > "$tmp/gpg-said"
+printf 'test-passphrase\n' > "$tmp/answers"
+out=$(noagent='' keydir=$tmp/config/ttp ttydev=$tmp/answers gpgcmd=$tmp/saidbin/gpg main -n -x nocheck 2>&1)
+check "a file with no integrity check that gpg decrypts all the same: exit status" 1 "$?"
+check "a file with no integrity check that gpg decrypts all the same: says why it isn't used, that the key couldn't be decrypted, and no more" \
+    "$prog: $tmp/config/ttp/nocheck.gpg has no integrity check, so $prog won't use it; if you trust the file, 'gpg --ignore-mdc-error -d' shows the key in it: move the file away, then save the key again with '$prog -c'"$'\n'"$prog: couldn't decrypt nocheck's key" \
+    "$(printf '%s\n' "$out" | grep "^$prog: ")"
+check "a file with no integrity check that gpg decrypts all the same: no code" no \
+    "$(printf '%s\n' "$out" | grep -q '^[0-9]\{6\}$' && echo yes || echo no)"
 # gpg's account is read a line at a time.  A line of it can end with
 # the name that a file had when it was encrypted, which whoever made the
 # file chose: the words within such a line are not gpg's.
-printf '%s\n' '[GNUPG:] PLAINTEXT 62 0 [GNUPG:] DECRYPTION_OKAY' > "$tmp/gpg-said"
-printf 'test-passphrase\n' > "$tmp/answers"
-out=$(noagent='' keydir=$tmp/config/ttp ttydev=$tmp/answers gpgcmd=$tmp/saidbin/gpg main -n -x demo 2>&1)
-check "a gpg whose account has the words inside another line: no code" "1 no" \
-    "$? $(printf '%s\n' "$out" | grep -q '^[0-9]\{6\}$' && echo yes || echo no)"
+for words in DECRYPTION_OKAY GOODMDC; do
+    case $words in
+        DECRYPTION_OKAY) set -- '[GNUPG:] PLAINTEXT 62 0 [GNUPG:] DECRYPTION_OKAY' '[GNUPG:] GOODMDC' ;;
+        *) set -- '[GNUPG:] PLAINTEXT 62 0 [GNUPG:] GOODMDC' '[GNUPG:] DECRYPTION_OKAY' ;;
+    esac
+    printf '%s\n' "$@" > "$tmp/gpg-said"
+    printf 'test-passphrase\n' > "$tmp/answers"
+    out=$(noagent='' keydir=$tmp/config/ttp ttydev=$tmp/answers gpgcmd=$tmp/saidbin/gpg main -n -x demo 2>&1)
+    check "a gpg whose account has $words inside another line: no code" "1 no" \
+        "$? $(printf '%s\n' "$out" | grep -q '^[0-9]\{6\}$' && echo yes || echo no)"
+done
 # The message shows the file's name as every other message does.
 cp "$tmp/config/ttp/demo.gpg" "$tmp/config/ttp/"$'odd\033name.gpg'
 : > "$tmp/gpg-said"
@@ -1719,6 +1823,13 @@ out=$(noagent='' keydir=$tmp/config/ttp ttydev=$tmp/answers gpgcmd=$tmp/saidbin/
 check_contains "a key file that gpg says nothing of, under a name with a control character: shown as ?" \
     "gpg didn't report that it decrypted $tmp/config/ttp/odd?name.gpg with a passphrase" "$out"
 check "a key file that gpg says nothing of, under a name with a control character: none reaches the terminal" no \
+    "$(printf '%s\n' "$out" | grep -q $'\033' && echo yes || echo no)"
+printf '%s\n' "${said_well[@]}" | grep -v GOODMDC > "$tmp/gpg-said"
+printf 'test-passphrase\n' > "$tmp/answers"
+out=$(noagent='' keydir=$tmp/config/ttp ttydev=$tmp/answers gpgcmd=$tmp/saidbin/gpg main -n -x $'odd\033name' 2>&1)
+check_contains "a key file that gpg doesn't say passed its integrity check, under such a name: shown as ?" \
+    "gpg didn't report that $tmp/config/ttp/odd?name.gpg passed its integrity check" "$out"
+check "a key file that gpg doesn't say passed its integrity check, under such a name: none reaches the terminal" no \
     "$(printf '%s\n' "$out" | grep -q $'\033' && echo yes || echo no)"
 rm -f "$tmp/config/ttp/"$'odd\033name.gpg'
 # The same for the modes that check a passphrase with a key file, or

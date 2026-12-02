@@ -1380,7 +1380,12 @@ pass_note() {
 #   with no check of the kind that gpg can be told to pass over, and
 #   under one of the four old ciphers.  A file of today's with such a
 #   check, read in the legacy file's place, would otherwise pass with
-#   its check failed.
+#   its check failed;
+# - for any other key, that what it decrypted passed its integrity
+#   check.  gpg fails a file whose check fails, and one that has
+#   none; but a setting can have it go on all the same
+#   (ignore-mdc-error in gpg.conf), and gpg before 2.2.8 only warned
+#   of data with no check under some of its ciphers.
 decrypt_once() {
     local said err rc nl=$'\n'
     {
@@ -1417,15 +1422,26 @@ decrypt_once() {
             *"${nl}[GNUPG:] PLAINTEXT "*"${nl}[GNUPG:] PLAINTEXT "*) ;;
             *"${nl}[GNUPG:] PLAINTEXT "*"${nl}[GNUPG:] BEGIN_DECRYPTION$nl"*) ;;
             *"${nl}[GNUPG:] DECRYPTION_OKAY$nl"*)
-                test "$kind" = legacy || return 0
-                # Its first number is 0 where the data has no check
-                # of that kind, and its second is the cipher: 1 to 4
-                # are the old ones.  Newer versions of gpg write a
-                # third number after those.
-                case "$said" in
-                    *"${nl}[GNUPG:] DECRYPTION_INFO 0 "[1234]"$nl"*) return 0 ;;
-                    *"${nl}[GNUPG:] DECRYPTION_INFO 0 "[1234]" "*) return 0 ;;
-                esac
+                if test "$kind" = legacy; then
+                    # Its first number is 0 where the data has no
+                    # check of that kind, and its second is the
+                    # cipher: 1 to 4 are the old ones.  Newer versions
+                    # of gpg write a third number after those.
+                    case "$said" in
+                        *"${nl}[GNUPG:] DECRYPTION_INFO 0 "[1234]"$nl"*) return 0 ;;
+                        *"${nl}[GNUPG:] DECRYPTION_INFO 0 "[1234]" "*) return 0 ;;
+                    esac
+                else
+                    case "$said" in
+                        *"${nl}[GNUPG:] GOODMDC$nl"*) return 0 ;;
+                    esac
+                    # An unchecked file has no check to pass, which
+                    # decrypt_with says of it.
+                    test "$kind" != unchecked || return 2
+                    printf "%s: gpg didn't report that %s passed its integrity check, so %s won't use what it printed\n" \
+                        "$prog" "$(printable "$1")" "$prog" >&2
+                    return 2
+                fi
                 ;;
         esac
         printf "%s: gpg didn't report that it decrypted %s with a passphrase, so %s won't use what it printed; if the file was being changed just now, try again, and if this happens every time, the gpg that %s runs isn't reporting what it does (--status-fd), as GnuPG does\n" \
