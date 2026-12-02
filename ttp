@@ -38,22 +38,27 @@
 
 
 # ttp is written for bash as it starts by default, and the environment
-# can have it start otherwise (SHELLOPTS).  Some of those settings would
-# change what ttp does: ending it at the first command that fails or
-# the first variable that isn't set, as many here do and are (errexit,
-# nounset); calling a pipeline failed if any part of it did (pipefail);
-# not looking for files by pattern, so that no key is found (noglob);
-# taking "a=b" among a command's arguments for a variable (keyword);
-# and running each program as a job of its own, as a shell that is
-# typed at does and passes on with "export SHELLOPTS": ttp then can't
-# put the terminal back when gpg is interrupted at its prompt
-# (monitor).  One would put every variable, the passphrase among them,
-# in the environment of gpg and the other programs ttp runs
-# (allexport).  monitor is turned off only where it is on: a bash
-# built without job control has no such option, and given one that it
-# doesn't know, "set" changes nothing at all, and in POSIX mode ends
-# the shell.
-set +a +e +f +k +u +o pipefail
+# can have it start otherwise (SHELLOPTS, POSIXLY_CORRECT).  Some of
+# those settings would change what ttp does: ending it at the first
+# command that fails or the first variable that isn't set, as many here
+# do and are (errexit, nounset); calling a pipeline failed if any part
+# of it did (pipefail); not looking for files by pattern, so that no
+# key is found (noglob); taking "a=b" among a command's arguments for a
+# variable (keyword); and running each program as a job of its own, as
+# a shell that is typed at does and passes on with "export SHELLOPTS":
+# ttp then can't put the terminal back when gpg is interrupted at its
+# prompt (monitor).  One would put every variable, the passphrase among
+# them, in the environment of gpg and the other programs ttp runs
+# (allexport).  And in POSIX mode, which POSIXLY_CORRECT turns on too,
+# a bash before 5.1 can't read the rest of this file at all, for the
+# "<(" in it (posix); bash reads a script one command at a time, so
+# the mode is off before it gets there.  (With the mode, bash takes
+# POSIXLY_CORRECT out of the environment, so the programs that ttp runs
+# don't see it either.)  monitor is turned off only where it is on: a
+# bash built without job control has no such option, and given one
+# that it doesn't know, "set" changes nothing at all, and in POSIX mode
+# ends the shell.
+set +a +e +f +k +u +o pipefail +o posix
 case $- in
     *m*) set +m ;;
 esac
@@ -1161,9 +1166,7 @@ need_key() {
     fi
 }
 
-# Exit with an error unless there is a terminal to ask on.  The test is
-# made with true, not ":": in POSIX mode a redirection that fails on a
-# special builtin such as ":" ends the shell there and then.
+# Exit with an error unless there is a terminal to ask on.
 need_tty() {
     if ! { true < "$ttydev"; } 2> /dev/null; then
         echo "$prog: there is no terminal to ask for the passphrase on" >&2
@@ -2031,7 +2034,6 @@ main() {
     # tests.  So ttp has it ignored outright, which the programs it
     # runs inherit: while ttp runs, Control-\ does no more than the
     # terminal does with it, which is to drop the line typed so far.
-    # (Catching the signal instead would end a read in POSIX mode.)
     trap '' QUIT
 
     # macOS has its own clipboard, and X11 programs there can't show a

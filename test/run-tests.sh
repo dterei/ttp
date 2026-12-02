@@ -2836,13 +2836,13 @@ check "-xC and -xc, the terminal gone after it was looked for: no files" "no no"
     "$(test -e "$tmp/rkeys/gone.gpg" && echo yes || echo no) $(test -e "$tmp/rkeys/k9.gpg" && echo yes || echo no)"
 
 # In POSIX mode, which POSIXLY_CORRECT in the environment turns on, a
-# redirection that fails can end the shell before it says anything.
-# (Before 5.1, bash in that mode can't read ttp at all.)
-if ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1))); then
-    out=$(POSIXLY_CORRECT=1 "$BASH" -c "$ttp_main" ttp "$ttp" "$tmp/no-such-terminal" -n -x demo 2>&1)
-    check "in POSIX mode, -n -x without a terminal: exit status" 1 "$?"
-    check "in POSIX mode, -n -x without a terminal: message" "ttp: there is no terminal to ask for the passphrase on" "$out"
-fi
+# redirection that fails can end the shell before it says anything,
+# and a bash before 5.1 can't read ttp at all.  ttp turns the mode off
+# as it starts.
+out=$(POSIXLY_CORRECT=1 "$BASH" -c "$ttp_main" ttp "$ttp" "$tmp/no-such-terminal" -n -x demo 2>&1)
+check "with POSIXLY_CORRECT in the environment, -n -x without a terminal: exit status" 1 "$?"
+check "with POSIXLY_CORRECT in the environment, -n -x without a terminal: message" \
+    "ttp: there is no terminal to ask for the passphrase on" "$out"
 out=$(keydir=$tmp/no-such-dir/ttp ttydev=$tmp/no-such-terminal gpgcmd=$real_gpg main -xc k9 2>&1 <<< "$key")
 check "-xc without a terminal: no key directory is made" no "$(test -e "$tmp/no-such-dir" && echo yes || echo no)"
 
@@ -4202,10 +4202,12 @@ check "with errexit in the environment, a wrong passphrase is still reported" \
 check "with errexit in the environment, the completion script is still printed" \
     "$(ttp_cmd --completion bash)" "$(optrun errexit --completion bash 2>&1)"
 # With nounset it ended at the first variable that isn't set, such as
-# WAYLAND_DISPLAY here; and with keyword, bash takes the "a=b" among a
-# command's arguments away from the command.
+# WAYLAND_DISPLAY here; with keyword, bash takes the "a=b" among a
+# command's arguments away from the command; and in POSIX mode (posix),
+# a bash before 5.1 couldn't read ttp at all: process substitution is
+# a syntax error to it there.
 printf 'test-passphrase\n' > "$tmp/opttty"
-for opt in nounset keyword; do
+for opt in nounset keyword posix; do
     out=$(optrun "$opt" -x demo 2>&1)
     rc=$?
     out=$(printf '%s\n' "$out" | tail -n 1)
@@ -4214,6 +4216,10 @@ for opt in nounset keyword; do
 done
 # With noglob no key file is found.
 check "with noglob in the environment, the keys are still found" demo "$(optrun noglob -l 2> /dev/null)"
+# POSIXLY_CORRECT turns POSIX mode on as well, here for ttp run as it is
+# from a shell.
+out=$(env POSIXLY_CORRECT=1 XDG_CONFIG_HOME="$tmp/opts" "$BASH" "$ttp" -l 2> /dev/null)
+check "with POSIXLY_CORRECT in the environment, ttp still runs" "0 demo" "$? $out"
 # With pipefail, a zbarimg that found no QR code made a failure of
 # looking at the screen, where ttp goes on to ask for a paste.
 out=$(DISPLAY=:0 PATH="$tmp/nocodebin:$PATH" optrun pipefail -C 2>&1 < /dev/null)
