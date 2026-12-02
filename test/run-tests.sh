@@ -2493,6 +2493,18 @@ check "-xc, a first key under a passphrase with a tab: saved under it as typed" 
 noted 'a\tb\n' -xc second <<< "$key"
 check "-xc, another key under that passphrase: says so of that key" "0 yes" \
     "$rc $(said_after "Passphrase: " second)"
+# The note has the key's name as ttp shows names elsewhere.  -c takes a
+# name with a character in it that doesn't show at all (here a byte
+# order mark), and -r one with a control character, for a key that has
+# it already.
+noted 'a\tb\n' -xc $'bo\357\273\277m' <<< "$key"
+check "-xc under that passphrase, a name that isn't shown as it is: the note has it as it is shown" "0 yes" \
+    "$rc $(said_after "Passphrase: " "bo?m")"
+mv "$tmp/noted/"$'bo\357\273\277m.gpg' "$tmp/noted/"$'odd\033[2Jname.gpg'
+noted 'a\tb\n' -xr $'odd\033[2Jname'
+check "-xr under that passphrase, a name with a control character: the note has it as it is shown" "0 yes" \
+    "$rc $(said_after "Re-encrypted odd?[2Jname's key." "odd?[2Jname")"
+rm -f "$tmp/noted/"$'odd\033[2Jname.gpg'
 notedgpg=$tmp/noencbin/gpg noted 'a\tb\n' -xc third <<< "$key"
 check "-xc under that passphrase, the key not saved: nothing is said of the passphrase" "1 0" \
     "$rc $(printf '%s\n' "$out" | grep -c 'this passphrase')"
@@ -2529,6 +2541,30 @@ check_contains "-xR to a passphrase of 256 bytes: says that gpg's own prompt tak
 noted "0$long"'\n'"$long"'\n'"$long"'\n' -xR
 check "-xR to a passphrase of 255 bytes: nothing is said of it" "0 0" \
     "$rc $(printf '%s\n' "$out" | grep -c 'this passphrase')"
+# It is said where only some of the keys were saved, too.  Here one key
+# of two is under a passphrase that is never typed, so -R leaves it.
+cp "$tmp/whole.gpg" "$tmp/noted/other.gpg"
+touch -t 200001010000 "$tmp/noted/other.gpg"
+noted "$long"'\ng\th\ng\th\n' -xR
+check "-xR to a passphrase with a tab, one key of two saved: says so, and then which key was left" \
+    "1 Re-encrypted 1 of 2 keys."$'\n'"$prog: this passphrase $tabbed_note: for a code, or for -v, put -n first ('$prog -n service')"$'\n'"$prog: these keys were left as they were: other" \
+    "$rc $(printf '%s\n' "$out" | tail -n 3)"
+# And here one of two is imported: this gpg fails to save the key that
+# is to be called bad.
+mkdir -p "$tmp/halfencbin"
+cat > "$tmp/halfencbin/gpg" <<EOF
+#!/bin/sh
+case " \$* " in
+    *" -c "*"/.bad.gpg.new "*) exit 2 ;;
+esac
+exec "$real_gpg" "\$@"
+EOF
+chmod +x "$tmp/halfencbin/gpg"
+notedgpg=$tmp/halfencbin/gpg noted '\n\ng\th\n' -xC \
+    <<< "otpauth://totp/Good:me?secret=$key&issuer=Good"$'\n'"otpauth://totp/Bad:me?secret=$key&issuer=Bad"
+check "-xC under that passphrase, one key of two imported: says so, and then which key wasn't" \
+    "1 Imported good."$'\n'"$prog: this passphrase $tabbed_note: for a code, or for -v, put -n first ('$prog -n service')"$'\n'"$prog: couldn't import: bad" \
+    "$rc $(printf '%s\n' "$out" | tail -n 3)"
 
 # A mistake with the passphrase gets two more tries.
 mkdir -p "$tmp/retry"
@@ -3610,18 +3646,21 @@ rm -f "$tmp/config/ttp/synced.gpg" "$tmp/config/ttp/unsynced.gpg"
 # ttp's variables must not reach the environment of the programs it
 # runs, even when the environment it starts with has variables of the
 # same names: bash would then export ttp's too.  These stand-ins record
-# their environment.  (The runs are as with -n, where ttp holds the
-# passphrase when it runs gpg.  Where gpg asks, ttp holds nothing yet.)
+# their environment, and that they ran.  (The runs are as with -n, where
+# ttp holds the passphrase when it runs gpg.  Where gpg asks, ttp holds
+# nothing yet.)
 mkdir -p "$tmp/envbin" "$tmp/envhome"
 cat > "$tmp/envbin/gpg" <<EOF
 #!/bin/sh
 env >> "$tmp/env-seen"
+echo gpg >> "$tmp/env-ran"
 exec "$real_gpg" "\$@"
 EOF
 for tool in qrencode xclip; do
     cat > "$tmp/envbin/$tool" <<EOF
 #!/bin/sh
 env >> "$tmp/env-seen"
+echo $tool >> "$tmp/env-ran"
 cat > /dev/null
 EOF
 done
@@ -3648,8 +3687,10 @@ envrun -xC <<< "otpauth://totp/Three:me?secret=$key&issuer=Three" > /dev/null 2>
 printf '%s\n' env-passphrase env-passphrase2 env-passphrase2 > "$tmp/envtty"
 envrun -xR > /dev/null 2>&1
 check "environment: the runs worked" "one.gpg three.gpg two.gpg" "$(cd "$tmp/envhome/ttp" && echo *)"
-check "environment: gpg, qrencode and xclip all ran" yes \
-    "$(test "$(grep -c '^PATH=' "$tmp/env-seen")" -gt 12 && echo yes || echo no)"
+# The code is in ttp's hands only once gpg has run, so of these three
+# it is xclip that would be given it; and qrencode, the URI.
+check "environment: gpg, qrencode and xclip all ran" "gpg qrencode xclip " \
+    "$(sort -u "$tmp/env-ran" | tr '\n' ' ')"
 check "environment: no passphrase, key or URI in it" 0 \
     "$(grep -c -e env-passphrase -e "$key" -e otpauth:// "$tmp/env-seen")"
 check "environment: no code in it" 0 "$(grep -c '^code=[0-9]' "$tmp/env-seen")"
@@ -3657,6 +3698,7 @@ check "environment: no code in it" 0 "$(grep -c '^code=[0-9]' "$tmp/env-seen")"
 # from then on (allexport, in SHELLOPTS), whatever its name.  ttp turns
 # that off before it sets any.
 : > "$tmp/env-seen"
+: > "$tmp/env-ran"
 # allrun ARGS...: run ttp with that setting in its environment.
 allrun() {
     env PATH="$tmp/envbin:$PATH" XDG_CONFIG_HOME="$tmp/envhome" SHELLOPTS=allexport \
@@ -3672,8 +3714,8 @@ printf '%s\n' env-passphrase2 env-passphrase3 env-passphrase3 > "$tmp/envtty"
 allrun -xR > /dev/null 2>&1
 check "environment, with allexport in it: the runs worked" "four.gpg one.gpg three.gpg two.gpg" \
     "$(cd "$tmp/envhome/ttp" && echo *)"
-check "environment, with allexport in it: gpg, qrencode and xclip all ran" yes \
-    "$(test "$(grep -c '^PATH=' "$tmp/env-seen")" -gt 12 && echo yes || echo no)"
+check "environment, with allexport in it: gpg, qrencode and xclip all ran" "gpg qrencode xclip " \
+    "$(sort -u "$tmp/env-ran" | tr '\n' ' ')"
 check "environment, with allexport in it: no passphrase, key or URI in it" 0 \
     "$(grep -c -e env-passphrase -e "$key" -e otpauth:// "$tmp/env-seen")"
 check "environment, with allexport in it: no code in it" 0 "$(grep -c '^code=[0-9]' "$tmp/env-seen")"
@@ -4091,7 +4133,9 @@ check "with -n, gpg is run in the C locale to decrypt" C "$(cat "$tmp/gpg-locale
 
 # A shell option in the environment doesn't change what ttp's patterns
 # match: with this one, -c would be taken for -C.  (BASHOPTS came with
-# bash 4.1, and is given with env because bash won't assign to it.)
+# bash 4.1: an older bash takes no shell option from it, so there this
+# check and the next say nothing of ttp.  It is given with env because
+# bash won't assign to it.)
 out=$(env BASHOPTS=nocasematch "$BASH" -c "$ttp_main" ttp "$ttp" "$tmp/tty" -xc cased 2>&1 <<< "$key")
 check "with nocasematch in the environment, -xc is still -xc" "0 yes" \
     "$? $(test -f "$tmp/config/ttp/cased.gpg" && echo yes || echo no)"
@@ -4132,8 +4176,8 @@ check "with errexit in the environment, a wrong passphrase is still reported" \
 check "with errexit in the environment, the completion script is still printed" \
     "$(ttp_cmd --completion bash)" "$(optrun errexit --completion bash 2>&1)"
 # With nounset it ended at the first variable that isn't set, such as
-# DISPLAY here; and with keyword, bash takes the "a=b" among a command's
-# arguments away from the command.
+# WAYLAND_DISPLAY here; and with keyword, bash takes the "a=b" among a
+# command's arguments away from the command.
 printf 'test-passphrase\n' > "$tmp/opttty"
 for opt in nounset keyword; do
     out=$(optrun "$opt" -x demo 2>&1)
