@@ -2072,6 +2072,20 @@ main() {
     local mode target shown code key secret f old name pass typing='' macos='' ws=$' \t' cr=$'\r'
     local -a bytes
 
+    # A closed stderr is opened on /dev/null, so that ttp runs as it
+    # does with what it says discarded.  Where stderr stays closed,
+    # bash 3.2 opens pipes that it reads from under its number, time
+    # and again, and what ttp says then is written to one, which
+    # fails.  With that bash on macOS, what couldn't be written is
+    # kept (see pass_note), and written with what ttp reads from
+    # itself: the keys of an import would have what ttp said about
+    # them among them, and none be saved.  (bash 4 and later have the
+    # script open there, for reading: what ttp says can't be written,
+    # and bash drops it.)  It is a subshell that tries stderr: what
+    # bash has to say of a closed one would be kept in the same way,
+    # and so ends with the subshell.
+    ( true >&2 ) || exec 2> /dev/null
+
     # Never write a core dump, which could hold a key.
     ulimit -c 0 2> /dev/null
     trap on_exit EXIT

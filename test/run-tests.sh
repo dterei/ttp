@@ -3474,6 +3474,20 @@ cimport -C n < /dev/null
 check_contains "-C with one part of an export on screen: says so" "this is part 1 of an export in 3 parts" "$out"
 : > "$tmp/screen"
 
+# With stderr closed, ttp runs as it does with what it says discarded:
+# the part is imported, though ttp can't say that it is one.  With bash
+# 3.2 on macOS nothing would be, did stderr stay closed as ttp runs:
+# bash opens pipes under its number, and what ttp says is then written
+# to one, which fails; there it is kept (see the note about -n), and
+# written among the keys that ttp reads from itself.  Elsewhere the
+# part is imported either way: it is the run on macOS that this check
+# is for.
+rm -f "$tmp/ckeys"/*.gpg
+printf '%s\n' "" pass-imp pass-imp > "$tmp/answers"
+out=$(keydir=$tmp/ckeys ttydev=$tmp/answers gpgcmd=$tmp/countbin/gpg main -xC 2>&- <<< "$export_part1")
+check "-xC with stderr closed, and one part of an export: imported all the same" \
+    "0 Imported example. example.gpg" "$? $out $(ckeys)"
+
 # An export that doesn't say how many parts it has: Google
 # Authenticator's always do, but another program's may not.  Piped in,
 # or read from the screen, it is all there, and is imported with a
