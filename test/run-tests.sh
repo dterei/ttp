@@ -1154,6 +1154,25 @@ printf '\303\015\004\007\003\002\241\242\243\244\245\246\247\250\140\311\057\065
     > "$tmp/config/ttp/nocheck.gpg"
 check_kind "AES file with no integrity check: not a legacy key" unchecked "$tmp/config/ttp/nocheck.gpg"
 run -x nocheck
+# While such a file is the newest, no key can be added, as a new key's
+# passphrase is checked with the newest key.  ttp says what gets past
+# that, and it does: with the file moved away, the key is saved.
+mkdir -p "$tmp/dmg"
+cp "$tmp/whole.gpg" "$tmp/dmg/good.gpg"
+touch -t 200001010000 "$tmp/dmg/good.gpg"
+cp "$tmp/config/ttp/changed.gpg" "$tmp/dmg/changed.gpg"
+printf 'test-passphrase\n' > "$tmp/answers"
+out=$(keydir=$tmp/dmg ttydev=$tmp/answers main -xc after 2>&1 <<< "$key")
+check "changed key file, the newest: -xc: exit status" 1 "$?"
+check_contains "changed key file, the newest: -xc: gpg's reason" "encrypted message has been manipulated" "$out"
+check_contains "changed key file, the newest: -xc: what to do about it" \
+    "$prog: couldn't decrypt changed's key, your newest, to check the passphrase; if $tmp/dmg/changed.gpg is damaged, move it away to add keys" "$out"
+check "changed key file, the newest: -xc: no key saved" no \
+    "$(test -e "$tmp/dmg/after.gpg" && echo yes || echo no)"
+mv "$tmp/dmg/changed.gpg" "$tmp/changed.moved"
+out=$(keydir=$tmp/dmg ttydev=$tmp/answers main -xc after 2>&1 <<< "$key")
+check "changed key file moved away: -xc saves the key" "0 yes" \
+    "$? $(test -f "$tmp/dmg/after.gpg" && echo yes || echo no)"
 check "AES file with no integrity check: exit status" 1 "$rc"
 check_contains "AES file with no integrity check: message" "ttp: couldn't decrypt nocheck's key" "$out"
 check_contains "AES file with no integrity check: says why, and what can be done" \
@@ -1446,7 +1465,7 @@ for name in plain bare short; do
     out=$(keydir=$tmp/foreign ttydev=$tmp/answers gpgcmd=$tmp/gpgplainbin/gpg main -xc new 2>&1 <<< "$key")
     check "-xc when the newest key file is foreign ($name): exit status" 1 "$?"
     check_contains "-xc when the newest key file is foreign ($name): message" \
-        "couldn't decrypt planted's key, your newest, to check the passphrase" "$out"
+        "$prog: couldn't decrypt planted's key, your newest, to check the passphrase; if $tmp/foreign/planted.gpg is damaged, move it away to add keys" "$out"
     check_contains "-xc when the newest key file is foreign ($name): says that it is no key file" \
         "$prog: $tmp/foreign/planted.gpg isn't a key file as $prog or 'gpg -c' saves one, so $prog won't use it" "$out"
     check "-xc when the newest key file is foreign ($name): no key saved" no \
@@ -1467,12 +1486,18 @@ for name in note nothing; do
     out=$(keydir=$tmp/foreign ttydev=$tmp/answers main -xc new 2>&1 <<< "$key")
     check "-xc when the newest key file holds no key ($name): exit status" 1 "$?"
     check_contains "-xc when the newest key file holds no key ($name): message" \
-        "planted's key, your newest, isn't a valid key, so the passphrase can't be checked with it" "$out"
+        "$prog: planted's key, your newest, isn't a valid key, so the passphrase can't be checked with it; to add keys, move $tmp/foreign/planted.gpg away" "$out"
     check "-xc when the newest key file holds no key ($name): asks once, and says nothing else" "1 1" \
         "$(printf '%s\n' "$out" | grep -c 'Passphrase: ') $(printf '%s\n' "$out" | grep -c "$prog: ")"
     check "-xc when the newest key file holds no key ($name): no key saved" no \
         "$(test -e "$tmp/foreign/new.gpg" && echo yes || echo no)"
-    rm -f "$tmp/foreign/new.gpg" "$tmp/foreign/planted.gpg"
+    # What the message says to do gets past it: the passphrase is then
+    # checked with the key that is the newest now.
+    mv "$tmp/foreign/planted.gpg" "$tmp/planted.moved"
+    out=$(keydir=$tmp/foreign ttydev=$tmp/answers main -xc new 2>&1 <<< "$key")
+    check "-xc with that file moved away ($name): the key is saved" "0 yes" \
+        "$? $(test -f "$tmp/foreign/new.gpg" && echo yes || echo no)"
+    rm -f "$tmp/foreign/new.gpg" "$tmp/planted.moved"
 done
 # gpg can report success having decrypted nothing, whatever passphrase
 # it was given, as it does of a passphrase packet alone.  A stand-in
@@ -2395,8 +2420,8 @@ shown=$out
 printf '%s\n' test-passphrase test-passphrase test-passphrase > "$tmp/answers"
 out=$(keydir=$tmp/rnames ttydev=$tmp/answers gpgcmd=$real_gpg main -xc new 2>&1 <<< "$key")
 check "-xc when the newest key can't be read: exit status" 1 "$?"
-check_contains "-xc when the newest key can't be read: message" \
-    "couldn't decrypt evil?[2J's key, your newest, to check the passphrase" "$out"
+check_contains "-xc when the newest key can't be read: message, with the file to move away" \
+    "couldn't decrypt evil?[2J's key, your newest, to check the passphrase; if $tmp/rnames/evil?[2J.gpg is damaged, move it away to add keys" "$out"
 check "-xc when the newest key can't be read: asks once" 1 "$(printf '%s\n' "$out" | grep -c 'Passphrase: ')"
 shown+=$out
 rm -f "$tmp/rnames/"$'evil\033[2J.gpg'
@@ -2517,6 +2542,15 @@ check "-x unknown service: exit status" 1 "$rc"
 check_contains "-x unknown service: message" "no key for nosuch" "$out"
 
 run -xv nosuch
+# The same for a newest file that opens, and holds no key.
+echo "NOT!VALID" | "$real_gpg" --batch --pinentry-mode loopback -q --passphrase-fd 4 -c \
+    -o "$tmp/rnames/"$'note\033[2J.gpg' 4< <(printf 'test-passphrase\n')
+printf 'test-passphrase\n' > "$tmp/answers"
+out=$(keydir=$tmp/rnames ttydev=$tmp/answers gpgcmd=$real_gpg main -xc new 2>&1 <<< "$key")
+check_contains "-xc when the newest key file holds no key: message, with the file to move away" \
+    "note?[2J's key, your newest, isn't a valid key, so the passphrase can't be checked with it; to add keys, move $tmp/rnames/note?[2J.gpg away" "$out"
+shown+=$out
+rm -f "$tmp/rnames/"$'note\033[2J.gpg'
 check "-xv unknown service: exit status" 1 "$rc"
 
 for args in "" "-c" "-x" "a b c" "-l x" "-R x" "-xR x" "-C x" "-xC x" "--version x" "--completion"; do
@@ -3429,6 +3463,30 @@ asks() {
     rm -f "$tmp/asklog"
     out=$(noagent='' keydir=$tmp/config/ttp ttydev=$tmp/nowhere/tty gpgcmd=$tmp/askbin/gpg main "$@" 2>&1)
     rc=$?
+# The environment can also have bash export every variable that is set
+# from then on (allexport, in SHELLOPTS), whatever its name.  ttp turns
+# that off before it sets any.
+: > "$tmp/env-seen"
+# allrun ARGS...: run ttp with that setting in its environment.
+allrun() {
+    env PATH="$tmp/envbin:$PATH" XDG_CONFIG_HOME="$tmp/envhome" SHELLOPTS=allexport \
+        "$BASH" -c "$ttp_main" ttp "$ttp" "$tmp/envtty" "$@"
+}
+printf 'env-passphrase2\n' > "$tmp/envtty"
+allrun -xc four <<< "$key" > /dev/null 2>&1
+allrun -x one > /dev/null 2>&1
+DISPLAY=:0 allrun one > /dev/null 2>&1
+allrun -xv two > /dev/null 2>&1
+allrun -xr one > /dev/null 2>&1
+printf '%s\n' env-passphrase2 env-passphrase3 env-passphrase3 > "$tmp/envtty"
+allrun -xR > /dev/null 2>&1
+check "environment, with allexport in it: the runs worked" "four.gpg one.gpg three.gpg two.gpg" \
+    "$(cd "$tmp/envhome/ttp" && echo *)"
+check "environment, with allexport in it: gpg, qrencode and xclip all ran" yes \
+    "$(test "$(grep -c '^PATH=' "$tmp/env-seen")" -gt 12 && echo yes || echo no)"
+check "environment, with allexport in it: no passphrase, key or URI in it" 0 \
+    "$(grep -c -e env-passphrase -e "$key" -e otpauth:// "$tmp/env-seen")"
+check "environment, with allexport in it: no code in it" 0 "$(grep -c '^code=[0-9]' "$tmp/env-seen")"
 }
 asked() {
     grep '^args: ' "$tmp/asklog" 2> /dev/null
@@ -3463,30 +3521,6 @@ out=$(noagent='' keydir=$tmp/config/ttp ttydev=$tmp/nowhere/tty gpgcmd=$tmp/askb
 check "-n with no terminal: exit status" 1 "$?"
 check "-n with no terminal: gpg isn't asked to decrypt" "" "$(asked)"
 # -r wants the passphrase twice, to decrypt the key and to encrypt it
-# The environment can also have bash export every variable that is set
-# from then on (allexport, in SHELLOPTS), whatever its name.  ttp turns
-# that off before it sets any.
-: > "$tmp/env-seen"
-# allrun ARGS...: run ttp with that setting in its environment.
-allrun() {
-    env PATH="$tmp/envbin:$PATH" XDG_CONFIG_HOME="$tmp/envhome" SHELLOPTS=allexport \
-        "$BASH" -c "$ttp_main" ttp "$ttp" "$tmp/envtty" "$@"
-}
-printf 'env-passphrase2\n' > "$tmp/envtty"
-allrun -xc four <<< "$key" > /dev/null 2>&1
-allrun -x one > /dev/null 2>&1
-DISPLAY=:0 allrun one > /dev/null 2>&1
-allrun -xv two > /dev/null 2>&1
-allrun -xr one > /dev/null 2>&1
-printf '%s\n' env-passphrase2 env-passphrase3 env-passphrase3 > "$tmp/envtty"
-allrun -xR > /dev/null 2>&1
-check "environment, with allexport in it: the runs worked" "four.gpg one.gpg three.gpg two.gpg" \
-    "$(cd "$tmp/envhome/ttp" && echo *)"
-check "environment, with allexport in it: gpg, qrencode and xclip all ran" yes \
-    "$(test "$(grep -c '^PATH=' "$tmp/env-seen")" -gt 12 && echo yes || echo no)"
-check "environment, with allexport in it: no passphrase, key or URI in it" 0 \
-    "$(grep -c -e env-passphrase -e "$key" -e otpauth:// "$tmp/env-seen")"
-check "environment, with allexport in it: no code in it" 0 "$(grep -c '^code=[0-9]' "$tmp/env-seen")"
 # again, so there ttp asks without -n too.
 cp "$tmp/config/ttp/demo.gpg" "$tmp/config/ttp/askagain.gpg"
 printf 'test-passphrase\n' > "$tmp/answers"
@@ -3859,40 +3893,6 @@ else
 fi
 
 # On a real terminal, which python3 can give these tests: test/terminal.py
-# runs a command on one and types at its prompts.
-if command -v python3 > /dev/null; then
-    echo "Testing ttp on a terminal"
-    # on_terminal ARGS...: run test/terminal.py with ARGS, setting $out.
-    on_terminal() {
-        out=$(python3 "$PWD/test/terminal.py" "$@" 2>&1)
-    }
-    # With -n, the passphrase is asked for on the terminal, wherever
-    # stderr goes, and is not shown as it is typed.
-    # shellcheck disable=SC2016
-    on_terminal -s 'Passphrase: ' test-passphrase -- "$BASH" -c '"$BASH" "$1" -n -x demo 2> /dev/null' sh "$ttp"
-    check_contains "on a terminal, stderr elsewhere: the prompt is shown" "Passphrase: " "$out"
-    check "on a terminal: the passphrase is not shown" no \
-        "$(printf '%s\n' "$out" | grep -q test-passphrase && echo yes || echo no)"
-    check "on a terminal: the code is printed, after a new line" 1 "$(printf '%s\n' "$out" | grep -c '^[0-9]\{6\}$')"
-    check_contains "on a terminal: exit status" "[exit 0]" "$out"
-
-    # Without -n it is gpg that asks, through gpg-agent, as it did for
-    # ttp 1.2.  This needs an agent, so it has a GnuPG home of its own,
-    # with a short path for the agent's socket; where no agent can be
-    # started even so, there is nothing to try.  gpg wipes its prompt
-    # off the line when it has been answered, so the code comes after
-    # the blanks it wipes it with, or on a line of its own when ttp
-    # had something to say first.
-    #
-    # The wrong passphrase is tried first.  With some versions of GnuPG
-    # (2.5.24 is one) the agent remembers a passphrase that opened a key
-    # and answers with it the next time, so that a wrong one typed after
-    # the right one would never be asked for.  One that didn't open the
-    # key is not kept: the right one is asked for after it.
-    agenthome=$(mktemp -d /tmp/ttp-agent.XXXXXX) || agenthome=
-    test -z "$agenthome" || echo allow-preset-passphrase > "$agenthome/gpg-agent.conf"
-    if test -n "$agenthome" && GNUPGHOME=$agenthome gpg-connect-agent /bye > /dev/null 2>&1; then
-        # With no terminal at all, gpg can't ask.  It says so and
 # With failglob, a pattern that matches no file is an error, and until
 # the first key is saved "*.gpg" matches none: no first key could be.
 mkdir -p "$tmp/nokeys/ttp"
@@ -3947,6 +3947,40 @@ out=$(DISPLAY=:0 PATH="$tmp/nocodebin:$PATH" optrun pipefail -C 2>&1 < /dev/null
 check "with pipefail in the environment, -C with no QR code on screen still asks for a paste" \
     "1 Paste otpauth-migration:// or otpauth:// URIs, one per line, then an empty line:"$'\n'"ttp: no keys found" \
     "$? $out"
+# runs a command on one and types at its prompts.
+if command -v python3 > /dev/null; then
+    echo "Testing ttp on a terminal"
+    # on_terminal ARGS...: run test/terminal.py with ARGS, setting $out.
+    on_terminal() {
+        out=$(python3 "$PWD/test/terminal.py" "$@" 2>&1)
+    }
+    # With -n, the passphrase is asked for on the terminal, wherever
+    # stderr goes, and is not shown as it is typed.
+    # shellcheck disable=SC2016
+    on_terminal -s 'Passphrase: ' test-passphrase -- "$BASH" -c '"$BASH" "$1" -n -x demo 2> /dev/null' sh "$ttp"
+    check_contains "on a terminal, stderr elsewhere: the prompt is shown" "Passphrase: " "$out"
+    check "on a terminal: the passphrase is not shown" no \
+        "$(printf '%s\n' "$out" | grep -q test-passphrase && echo yes || echo no)"
+    check "on a terminal: the code is printed, after a new line" 1 "$(printf '%s\n' "$out" | grep -c '^[0-9]\{6\}$')"
+    check_contains "on a terminal: exit status" "[exit 0]" "$out"
+
+    # Without -n it is gpg that asks, through gpg-agent, as it did for
+    # ttp 1.2.  This needs an agent, so it has a GnuPG home of its own,
+    # with a short path for the agent's socket; where no agent can be
+    # started even so, there is nothing to try.  gpg wipes its prompt
+    # off the line when it has been answered, so the code comes after
+    # the blanks it wipes it with, or on a line of its own when ttp
+    # had something to say first.
+    #
+    # The wrong passphrase is tried first.  With some versions of GnuPG
+    # (2.5.24 is one) the agent remembers a passphrase that opened a key
+    # and answers with it the next time, so that a wrong one typed after
+    # the right one would never be asked for.  One that didn't open the
+    # key is not kept: the right one is asked for after it.
+    agenthome=$(mktemp -d /tmp/ttp-agent.XXXXXX) || agenthome=
+    test -z "$agenthome" || echo allow-preset-passphrase > "$agenthome/gpg-agent.conf"
+    if test -n "$agenthome" && GNUPGHOME=$agenthome gpg-connect-agent /bye > /dev/null 2>&1; then
+        # With no terminal at all, gpg can't ask.  It says so and
         # stops, and ttp with it.  (python3 starts ttp in a session of
         # its own, which has no terminal.)
         out=$(python3 -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' \

@@ -136,10 +136,10 @@ Nor will `ttp` use a file that isn't made up as a key file is, of one
 message encrypted with a passphrase and nothing else. From other files
 gpg can give a key whatever passphrase you typed: it decrypts what is
 also encrypted to your public key with your private key, and copies out
-what isn't encrypted at all. While a file that `ttp` won't use, or one
-that holds no valid key, is the newest in your key directory, `ttp -c`
-and `ttp -C` save nothing, as they check your passphrase against the
-newest key there: move the file away.
+what isn't encrypted at all. While a file that `ttp` won't use or can't
+decrypt, or one that holds no valid key, is the newest in your key
+directory, `ttp -c` and `ttp -C` save nothing, as they check your
+passphrase against the newest key there: move the file away.
 
 `ttp -R` re-encrypts every key at once, and is how to change your
 passphrase. Keys saved by older versions of `ttp` may each have their
