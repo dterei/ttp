@@ -1345,6 +1345,12 @@ pass_forms() {
 # the signal: bash can be built to report a job that this signal ended,
 # as it reports those that others end, and would write that of the
 # subshell on the same pipe, which would end ttp all the same.
+# The subshell's stdout is stderr from its start, and not only while
+# the printf runs.  With bash 3.2 on macOS, what a write couldn't
+# write is kept (by the C library there; bash 4 and later drop it),
+# and is written as the subshell ends, to what its stdout is by then:
+# with the redirection on the printf alone, that would be ttp's own
+# stdout.
 pass_note() {
     local why=
     case "$1" in
@@ -1362,8 +1368,8 @@ pass_note() {
     (
         trap '' PIPE
         printf "%s: this passphrase %s: for a code, or for -v, put -n first ('%s -n %s')\n" \
-            "$prog" "$why" "$prog" "${2:-service}" >&2
-    )
+            "$prog" "$why" "$prog" "${2:-service}"
+    ) >&2
     return 0
 }
 
