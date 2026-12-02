@@ -524,18 +524,32 @@ check "whole export: nothing said about parts" "" "$(export_parts=1 migration_ur
 # for ever, so these run with a time limit that keeps a return of that
 # from hanging the tests.
 # limited COMMAND...: run COMMAND, setting $out and $rc, for at most 20
-# seconds.
+# seconds.  The time is kept by a second job, so that this shell can
+# wait for COMMAND from the start.  (To look every so often whether it
+# had ended, and ask "wait" for its status afterwards, went wrong with
+# bash before 4.3: once another command has finished after a job did,
+# that bash answers with the status of the first child it ever had
+# with the same process ID, where those have come round again.)  The
+# second job is told by a file that it isn't needed any more, not by a
+# signal: with bash 5, a job that gets one before it has done anything
+# runs the EXIT trap of this script first, which takes $tmp away.
 limited() {
-    local pid i
+    local pid timer i
+    rm -f "$tmp/limited-done"
     "$@" > "$tmp/limited" 2>&1 &
     pid=$!
-    for ((i = 0; i < 200; i++)); do
-        kill -0 "$pid" 2> /dev/null || break
-        sleep 0.1 2> /dev/null || sleep 1
-    done
-    kill "$pid" 2> /dev/null
+    (
+        for ((i = 0; i < 200; i++)); do
+            sleep 0.1 2> /dev/null || sleep 1
+            test -e "$tmp/limited-done" && exit
+        done
+        kill "$pid"
+    ) > /dev/null 2>&1 &
+    timer=$!
     wait "$pid" 2> /dev/null
     rc=$?
+    : > "$tmp/limited-done"
+    wait "$timer" 2> /dev/null
     out=$(cat "$tmp/limited")
 }
 for bad in \
@@ -4314,18 +4328,27 @@ if mkfifo "$tmp/fifo" 2> /dev/null; then
             *gone*) rm -f "$tmp/fifo" ;;
         esac
         # It should go at once.  If the tests were started with the signal
-        # ignored it never will, so don't wait for it for ever.  (Older bash
-        # says on stderr that the job was terminated.)
+        # ignored it never will, so it isn't waited for for ever: a second
+        # job ends it after five seconds, as in "limited" above and for
+        # the same reasons.  (Older bash says on stderr that a job was
+        # terminated.)
+        rm -f "$tmp/limited-done"
         {
             kill -TERM "$pid"
-            for ((i = 0; i < 50; i++)); do
-                kill -0 "$pid" || break
-                sleep 0.1 || sleep 1
-            done
-            kill -KILL "$pid"
+            (
+                for ((i = 0; i < 50; i++)); do
+                    sleep 0.1 || sleep 1
+                    test -e "$tmp/limited-done" && exit
+                done
+                kill -KILL "$pid"
+            ) > /dev/null &
+            timer=$!
             wait "$pid"
+            rc=$?
+            : > "$tmp/limited-done"
+            wait "$timer"
         } 2> /dev/null
-        check "a prompt stopped by a signal, the terminal $now: killed by it" 143 "$?"
+        check "a prompt stopped by a signal, the terminal $now: killed by it" 143 "$rc"
         exec 9>&-
         case $now in
             left*) set -- "-g"$'\n'"-a"$'\n'"-g"$'\n'"saved-state" ;;
