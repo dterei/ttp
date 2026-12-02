@@ -1264,12 +1264,18 @@ ask_new_pass() {
                     printf "%s: that isn't your keys' passphrase: it doesn't open %s's key ('%s -R' can give all your keys one passphrase)\n" \
                         "$prog" "$f" "$prog" >&2
                     ;;
-                *)
-                    # gpg, or ttp, has said why by now.  Moving the file
-                    # is no help if gpg itself is at fault, so that is
-                    # not said outright.
-                    printf "%s: couldn't decrypt %s's key, your newest, to check the passphrase; if %s is damaged, move it away to add keys\n" \
+                3)
+                    # gpg has said that the file was "manipulated".
+                    printf "%s: %s's key, your newest, fails its integrity check, so the passphrase can't be checked with it; to add keys, move %s away\n" \
                         "$prog" "$f" "$(printable "$newest")" >&2
+                    exit 1
+                    ;;
+                *)
+                    # gpg, or ttp, has said why by now.  Nothing is said
+                    # here of moving the file: of a file that ttp won't
+                    # use, that has been said, and otherwise the file
+                    # may be a good one, and gpg at fault.
+                    printf "%s: couldn't decrypt %s's key, your newest, to check the passphrase\n" "$prog" "$f" >&2
                     exit 1
                     ;;
             esac
@@ -1337,7 +1343,8 @@ pass_note() {
 # Print the key in key file $1, of the kind in $kind, decrypted with
 # passphrase $2, using the gpg options in decrypt_opts.  (Its caller
 # sets both.)  Returns 1 if the passphrase is wrong,
-# and 2, after showing what gpg said, if gpg fails for any other reason.
+# and 2, after showing what gpg said, if gpg fails for any other reason:
+# or 3, if that reason is the file's integrity check.
 # printf is a builtin, so the passphrase never appears in a command
 # line.  gpg runs in the C locale so that its messages can be told apart.
 #
@@ -1441,6 +1448,12 @@ decrypt_once() {
             printf "%s: gpg asks for the passphrase through gpg-agent; with -n first, %s asks for it itself\n" \
                 "$prog" "$prog" >&2
             ;;
+    esac
+    # gpg's account tells one failure from the rest: the file failed its
+    # integrity check, as a damaged or changed one does.  Then the file
+    # is at fault, and not gpg.
+    case "$said" in
+        *"${nl}[GNUPG:] BADMDC$nl"*) return 3 ;;
     esac
     return 2
 }

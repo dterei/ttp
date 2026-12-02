@@ -1155,24 +1155,52 @@ check "changed key file: -xr: exit status" 1 "$rc"
 check "changed key file: -xr: file left alone" same \
     "$(cmp -s "$tmp/changed.backup" "$tmp/config/ttp/changed.gpg" && echo same || echo changed)"
 # While such a file is the newest, no key can be added, as a new key's
-# passphrase is checked with the newest key.  ttp says what gets past
-# that, and it does: with the file moved away, the key is saved.
+# passphrase is checked with the newest key.  gpg's account of what it
+# did says that it was the file's integrity check that failed, so ttp
+# can say what gets past that: and it does, as with the file moved away
+# the key is saved.  (The file's name has a control character in it,
+# which is not shown.)
 mkdir -p "$tmp/dmg"
 cp "$tmp/whole.gpg" "$tmp/dmg/good.gpg"
 touch -t 200001010000 "$tmp/dmg/good.gpg"
-cp "$tmp/config/ttp/changed.gpg" "$tmp/dmg/changed.gpg"
+cp "$tmp/config/ttp/changed.gpg" "$tmp/dmg/"$'chan\033[2Jged.gpg'
 printf 'test-passphrase\n' > "$tmp/answers"
 out=$(keydir=$tmp/dmg ttydev=$tmp/answers main -xc after 2>&1 <<< "$key")
 check "changed key file, the newest: -xc: exit status" 1 "$?"
 check_contains "changed key file, the newest: -xc: gpg's reason" "encrypted message has been manipulated" "$out"
-check_contains "changed key file, the newest: -xc: what to do about it" \
-    "$prog: couldn't decrypt changed's key, your newest, to check the passphrase; if $tmp/dmg/changed.gpg is damaged, move it away to add keys" "$out"
-check "changed key file, the newest: -xc: no key saved" no \
-    "$(test -e "$tmp/dmg/after.gpg" && echo yes || echo no)"
-mv "$tmp/dmg/changed.gpg" "$tmp/changed.moved"
+check "changed key file, the newest: -xc: what it is, and what to do about it" \
+    "$prog: chan?[2Jged's key, your newest, fails its integrity check, so the passphrase can't be checked with it; to add keys, move $tmp/dmg/chan?[2Jged.gpg away" \
+    "$(printf '%s\n' "$out" | tail -n 1)"
+check "changed key file, the newest: -xc: no key saved, and no control character shown" "no no" \
+    "$(test -e "$tmp/dmg/after.gpg" && echo yes || echo no) $(case "$out" in *$'\033'*) echo yes ;; *) echo no ;; esac)"
+mv "$tmp/dmg/"$'chan\033[2Jged.gpg' "$tmp/changed.moved"
 out=$(keydir=$tmp/dmg ttydev=$tmp/answers main -xc after 2>&1 <<< "$key")
 check "changed key file moved away: -xc saves the key" "0 yes" \
     "$? $(test -f "$tmp/dmg/after.gpg" && echo yes || echo no)"
+# When gpg fails for another reason, the newest key file may be a good
+# one: nothing is said of moving it.  This gpg fails to decrypt, with a
+# reason of its own and no account of an integrity check.
+rm -f "$tmp/dmg/after.gpg"
+mkdir -p "$tmp/brokenbin"
+cat > "$tmp/brokenbin/gpg" <<EOF
+#!/bin/sh
+case " \$* " in
+    *" -d "*)
+        cat > /dev/null
+        echo "gpg: something of its own went wrong" >&2
+        exit 2
+        ;;
+esac
+exec "$real_gpg" "\$@"
+EOF
+chmod +x "$tmp/brokenbin/gpg"
+out=$(keydir=$tmp/dmg ttydev=$tmp/answers gpgcmd=$tmp/brokenbin/gpg main -xc after 2>&1 <<< "$key")
+check "-xc when gpg can't decrypt the newest key file for a reason of its own: exit status" 1 "$?"
+check "-xc when gpg can't decrypt the newest key file for a reason of its own: gpg's words, and no advice to move the file" \
+    "gpg: something of its own went wrong"$'\n'"$prog: couldn't decrypt good's key, your newest, to check the passphrase" \
+    "$(printf '%s\n' "$out" | tail -n 2)"
+check "-xc when gpg can't decrypt the newest key file for a reason of its own: no key saved" no \
+    "$(test -e "$tmp/dmg/after.gpg" && echo yes || echo no)"
 rm -f "$tmp/config/ttp/changed.gpg"
 # The same with a key saved as ttp saves them, which is "current".
 printf '%s\n' "$key" | "$real_gpg" --batch --pinentry-mode loopback --passphrase test-passphrase \
@@ -1496,8 +1524,9 @@ for name in plain bare short; do
     printf '%s\n' any-passphrase any-passphrase any-passphrase > "$tmp/answers"
     out=$(keydir=$tmp/foreign ttydev=$tmp/answers gpgcmd=$tmp/gpgplainbin/gpg main -xc new 2>&1 <<< "$key")
     check "-xc when the newest key file is foreign ($name): exit status" 1 "$?"
-    check_contains "-xc when the newest key file is foreign ($name): message" \
-        "$prog: couldn't decrypt planted's key, your newest, to check the passphrase; if $tmp/foreign/planted.gpg is damaged, move it away to add keys" "$out"
+    check "-xc when the newest key file is foreign ($name): message" \
+        "$prog: couldn't decrypt planted's key, your newest, to check the passphrase" \
+        "$(printf '%s\n' "$out" | tail -n 1)"
     check_contains "-xc when the newest key file is foreign ($name): says that it is no key file" \
         "$prog: $tmp/foreign/planted.gpg isn't a key file as $prog or 'gpg -c' saves one, so $prog won't use it" "$out"
     check "-xc when the newest key file is foreign ($name): no key saved" no \
@@ -2143,6 +2172,12 @@ echo "NOT!VALID" | "$real_gpg" --batch --pinentry-mode loopback -q --passphrase-
     -o "$tmp/apart/planted.gpg" 4< <(printf 'test-passphrase\n')
 check "-xc when the newest key file holds no key: prints its question and no more" "1 $question" \
     "$(apart "$real_gpg" 'test-passphrase\n' -xc second <<< "$key")"
+echo "not a key" > "$tmp/apart/planted.gpg"
+check "-xc when the newest key file can't be decrypted: prints its question and no more" "1 $question" \
+    "$(apart "$real_gpg" 'test-passphrase\n' -xc second <<< "$key")"
+cp "$tmp/changed.moved" "$tmp/apart/planted.gpg"
+check "-xc when the newest key file fails its integrity check: prints its question and no more" "1 $question" \
+    "$(apart "$real_gpg" 'test-passphrase\n' -xc second <<< "$key")"
 rm -f "$tmp/apart/planted.gpg"
 gpg_saving "$tmp/bad-nocheck"
 check "-xc when gpg saves a key that ttp wouldn't open: prints its question and no more" "1 $question" \
@@ -2532,8 +2567,8 @@ shown=$out
 printf '%s\n' test-passphrase test-passphrase test-passphrase > "$tmp/answers"
 out=$(keydir=$tmp/rnames ttydev=$tmp/answers gpgcmd=$real_gpg main -xc new 2>&1 <<< "$key")
 check "-xc when the newest key can't be read: exit status" 1 "$?"
-check_contains "-xc when the newest key can't be read: message, with the file to move away" \
-    "couldn't decrypt evil?[2J's key, your newest, to check the passphrase; if $tmp/rnames/evil?[2J.gpg is damaged, move it away to add keys" "$out"
+check_contains "-xc when the newest key can't be read: message" \
+    "couldn't decrypt evil?[2J's key, your newest, to check the passphrase" "$out"
 check "-xc when the newest key can't be read: asks once" 1 "$(printf '%s\n' "$out" | grep -c 'Passphrase: ')"
 shown+=$out
 rm -f "$tmp/rnames/"$'evil\033[2J.gpg'
