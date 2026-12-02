@@ -1871,6 +1871,20 @@ out=$(keydir=$tmp/config/ttp ttydev=$tmp/answers gpgcmd=$tmp/swapbin/gpg main -x
 check "-xr, the key file swapped for a file that isn't encrypted: left as it was" "1 same" \
     "$? $(cmp -s "$tmp/swapr.before" "$tmp/config/ttp/swapr.gpg" && echo same || echo changed)"
 rm -f "$tmp/config/ttp/swapr.gpg" "$tmp/swapr.before" "$tmp/config/ttp/swapnew.gpg"
+# gpg.conf can have gpg say more of what it does (verbose), and set
+# twice it has gpg write its list of a file's packets among its
+# messages, not where ttp reads it.  No key file's kind was known then:
+# so not that a legacy key is one, which gpg has to be told to decrypt.
+# ttp asks for the list with that setting off.
+gpg_with_conf gpgverbosebin verbose verbose
+mkdir -p "$tmp/verbose"
+legacy_key "$tmp/verbose/legacy.gpg"
+check "with verbose twice in gpg.conf: the kind of a key file is still found" "legacy old" \
+    "$(gpgcmd=$tmp/gpgverbosebin/gpg key_kind "$tmp/verbose/legacy.gpg") $(gpgcmd=$tmp/gpgverbosebin/gpg key_kind "$tmp/whole.gpg")"
+printf 'test-passphrase\n' > "$tmp/answers"
+out=$(noagent='' keydir=$tmp/verbose ttydev=$tmp/answers gpgcmd=$tmp/gpgverbosebin/gpg main -n -x legacy 2> /dev/null)
+check "with verbose twice in gpg.conf: a legacy key still gives a code" "0 yes" \
+    "$? $(printf '%s\n' "$out" | grep -q '^[0-9]\{6\}$' && echo yes || echo no)"
 # For a legacy key, gpg is told to go on without an integrity check.  If
 # the file it then reads is one of today's, with a check that fails
 # because the file was changed, gpg before 2.5 goes on all the same,

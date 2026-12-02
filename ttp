@@ -1065,7 +1065,9 @@ packet_ends_file() {
 # nothing for a file in which gpg lists no packets.
 key_kind() {
     local packets line tag tags=' ' count=0 keyed='' legacy=1
-    packets=$("$gpgcmd" --batch --list-only --list-packets "$1" 2> /dev/null < /dev/null)
+    # --no-verbose: with "verbose" twice in gpg.conf, gpg writes the
+    # list among its messages, and nothing where it is read here.
+    packets=$("$gpgcmd" --batch --no-verbose --list-only --list-packets "$1" 2> /dev/null < /dev/null)
     # gpg heads each packet with a line that gives its number, the
     # "tag": 3 is a passphrase packet, and encrypted data is 9 with no
     # integrity check, and 18 or 20 with one.  (Not every gpg also names
