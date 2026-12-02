@@ -100,9 +100,11 @@ drops control characters, and takes no passphrase longer than 255
 bytes (501 with GnuPG 2.1); with GnuPG 2.2 and older it also drops, in
 some locales, those of macOS among them, parts of many characters that
 aren't ASCII. If your passphrase has any of those in it, a key that
-`ttp` saved may open only with `-n`. The other modes (`-r`, `-R`, `-c`
-and `-C`) always ask as `-n` does, as they check the passphrase or use
-it more than once.
+`ttp` saved may open only with `-n`; `ttp` says so when it saves a key
+under a passphrase with a tab or a control character in it, or one
+longer than 255 bytes. The other modes (`-r`, `-R`, `-c` and `-C`)
+always ask as `-n` does, as they check the passphrase or use it more
+than once.
 `ttp`'s own prompt is on the terminal wherever its output and messages
 are sent, so it still shows with `ttp -n -x github 2> /dev/null`.
 

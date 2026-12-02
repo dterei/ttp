@@ -1307,6 +1307,29 @@ pass_forms() {
     fi
 }
 
+# Say so if $1, the passphrase that a key was just saved with, is one
+# that gpg's own prompt would not hand on as it was typed: that prompt
+# takes a tab for a space, drops other control characters, and takes
+# 255 bytes at most (501 with gpg 2.1).  Such a key opens only where
+# ttp reads the passphrase itself, which for a code and for -v is with
+# -n.  $2 is the key's name as it is shown, if one key was saved.
+# (What that prompt makes of the bytes 0x80 to 0x9f depends on the gpg
+# and on the system, which can't be told from here: see pass_forms.)
+pass_note() {
+    local why=
+    case "$1" in
+        *[[:cntrl:]]*)
+            why="has a tab or a control character in it, which gpg's own prompt wouldn't pass on as typed"
+            ;;
+        *)
+            test ${#1} -le 255 || why="is longer than gpg's own prompt takes (255 bytes, or 501 with GnuPG 2.1)"
+            ;;
+    esac
+    test -n "$why" || return 0
+    printf "%s: this passphrase %s: for a code, or for -v, put -n first ('%s -n %s')\n" \
+        "$prog" "$why" "$prog" "${2:-service}" >&2
+}
+
 # Print the key in key file $1, of the kind in $kind, decrypted with
 # passphrase $2, using the gpg options in decrypt_opts.  (Its caller
 # sets both.)  Returns 1 if the passphrase is wrong,
@@ -1640,6 +1663,7 @@ reencrypt_all() {
         true
     } 3< "$ttydev" || exit 1
     echo "Re-encrypted $count of ${#files[@]} keys."
+    test "$count" -eq 0 || pass_note "$newpass"
     if test -n "$skipped"; then
         printf '%s: these keys were left as they were: %s\n' "$prog" "$skipped" >&2
         exit 1
@@ -1786,6 +1810,7 @@ import_all() {
     done
     if test -n "$imported"; then
         printf 'Imported %s.\n' "$(printable "$imported")"
+        pass_note "$pass"
     fi
     if test -n "$failed"; then
         printf "%s: couldn't import: %s\n" "$prog" "$(printable "$failed")" >&2
@@ -2085,6 +2110,7 @@ main() {
                 ask_new_pass
             } 3< "$ttydev" || exit 1
             encrypt_to "$keydir/$target.gpg" "$pass" < <(printf '%s\n' "$key") || exit 1
+            pass_note "$pass" "$shown"
             ;;
         -r|-xr)
             # The key keeps its passphrase; -R changes passphrases.
@@ -2104,6 +2130,7 @@ main() {
             printf '%s\n' "$secret" | totp 0 > /dev/null || exit 1
             encrypt_to "$keydir/$target.gpg" "$pass" < <(printf '%s\n' "$secret") || exit 1
             printf "Re-encrypted %s's key.\n" "$shown"
+            pass_note "$pass" "$shown"
             ;;
         -R|-xR)
             reencrypt_all
