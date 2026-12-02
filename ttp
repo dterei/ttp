@@ -1474,9 +1474,11 @@ decrypt_once() {
     test -z "$err" || printf '%s\n' "$err" >&2
     # The first is what gpg says where gpg-agent doesn't let it ask for
     # the passphrase itself: no agent before GnuPG 2.1.12 does unless it
-    # is set to.
+    # is set to.  (An agent that gpg reaches through the socket that is
+    # for use from another machine refuses too, as "Forbidden", whatever
+    # it is set to: that gets the second message.)
     case "$err" in
-        *"setting pinentry mode 'loopback' failed"*)
+        *"setting pinentry mode 'loopback' failed: Not supported"*)
             printf "%s: gpg-agent isn't set to let gpg ask for the passphrase itself (allow-loopback-pinentry in gpg-agent.conf, which GnuPG before 2.1.12 needs for it); with -n first, %s asks for it itself\n" \
                 "$prog" "$prog" >&2
             ;;

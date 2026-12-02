@@ -3952,6 +3952,15 @@ says "setting pinentry mode 'loopback' failed: Not supported" "problem with the 
 check "without -n, an agent that doesn't let gpg ask: what gpg said, the setting, and what else can be done" \
     "1 gpg: setting pinentry mode 'loopback' failed: Not supported|gpg: problem with the agent: Not supported|gpg: decryption failed: No secret key|$prog: gpg-agent isn't set to let gpg ask for the passphrase itself (allow-loopback-pinentry in gpg-agent.conf, which GnuPG before 2.1.12 needs for it); with -n first, $prog asks for it itself|$prog: couldn't decrypt demo's key|" \
     "$rc $(printf '%s\n' "$out" | tr '\n' '|')"
+# An agent refuses the same request, whatever it is set to, when gpg
+# reaches it through the socket that is for use from another machine
+# (as one forwarded over ssh is).  These are gpg's words then, and the
+# setting has nothing to do with it: ttp doesn't name it.
+says "setting pinentry mode 'loopback' failed: Forbidden" "problem with the agent: Forbidden" \
+    "decryption failed: Bad session key"
+check "without -n, an agent that is reached from another machine: what gpg said, and what can be done, not the setting" \
+    "1 gpg: setting pinentry mode 'loopback' failed: Forbidden|gpg: problem with the agent: Forbidden|gpg: decryption failed: Bad session key|$prog: gpg asks for the passphrase through gpg-agent; with -n first, $prog asks for it itself|$prog: couldn't decrypt demo's key|" \
+    "$rc $(printf '%s\n' "$out" | tr '\n' '|')"
 # A key file that was changed gives no code.
 cp "$tmp/changed.backup" "$tmp/config/ttp/askchanged.gpg"
 asks test-passphrase -x askchanged
