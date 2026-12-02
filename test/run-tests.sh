@@ -3463,6 +3463,30 @@ out=$(noagent='' keydir=$tmp/config/ttp ttydev=$tmp/nowhere/tty gpgcmd=$tmp/askb
 check "-n with no terminal: exit status" 1 "$?"
 check "-n with no terminal: gpg isn't asked to decrypt" "" "$(asked)"
 # -r wants the passphrase twice, to decrypt the key and to encrypt it
+# The environment can also have bash export every variable that is set
+# from then on (allexport, in SHELLOPTS), whatever its name.  ttp turns
+# that off before it sets any.
+: > "$tmp/env-seen"
+# allrun ARGS...: run ttp with that setting in its environment.
+allrun() {
+    env PATH="$tmp/envbin:$PATH" XDG_CONFIG_HOME="$tmp/envhome" SHELLOPTS=allexport \
+        "$BASH" -c "$ttp_main" ttp "$ttp" "$tmp/envtty" "$@"
+}
+printf 'env-passphrase2\n' > "$tmp/envtty"
+allrun -xc four <<< "$key" > /dev/null 2>&1
+allrun -x one > /dev/null 2>&1
+DISPLAY=:0 allrun one > /dev/null 2>&1
+allrun -xv two > /dev/null 2>&1
+allrun -xr one > /dev/null 2>&1
+printf '%s\n' env-passphrase2 env-passphrase3 env-passphrase3 > "$tmp/envtty"
+allrun -xR > /dev/null 2>&1
+check "environment, with allexport in it: the runs worked" "four.gpg one.gpg three.gpg two.gpg" \
+    "$(cd "$tmp/envhome/ttp" && echo *)"
+check "environment, with allexport in it: gpg, qrencode and xclip all ran" yes \
+    "$(test "$(grep -c '^PATH=' "$tmp/env-seen")" -gt 12 && echo yes || echo no)"
+check "environment, with allexport in it: no passphrase, key or URI in it" 0 \
+    "$(grep -c -e env-passphrase -e "$key" -e otpauth:// "$tmp/env-seen")"
+check "environment, with allexport in it: no code in it" 0 "$(grep -c '^code=[0-9]' "$tmp/env-seen")"
 # again, so there ttp asks without -n too.
 cp "$tmp/config/ttp/demo.gpg" "$tmp/config/ttp/askagain.gpg"
 printf 'test-passphrase\n' > "$tmp/answers"
@@ -3869,6 +3893,60 @@ if command -v python3 > /dev/null; then
     test -z "$agenthome" || echo allow-preset-passphrase > "$agenthome/gpg-agent.conf"
     if test -n "$agenthome" && GNUPGHOME=$agenthome gpg-connect-agent /bye > /dev/null 2>&1; then
         # With no terminal at all, gpg can't ask.  It says so and
+# With failglob, a pattern that matches no file is an error, and until
+# the first key is saved "*.gpg" matches none: no first key could be.
+mkdir -p "$tmp/nokeys/ttp"
+printf '%s\n' test-passphrase test-passphrase > "$tmp/answers"
+out=$(env BASHOPTS=failglob XDG_CONFIG_HOME="$tmp/nokeys" "$BASH" -c "$ttp_main" ttp "$ttp" "$tmp/answers" \
+    -xc first 2>&1 <<< "$key")
+check "with failglob in the environment, a first key is still saved" "0 yes" \
+    "$? $(test -f "$tmp/nokeys/ttp/first.gpg" && echo yes || echo "no: $out")"
+
+# Nor do the settings that bash can be started with from the
+# environment (SHELLOPTS): ttp turns off the ones that would change what
+# it does.  (allexport is tried above, with the programs that record
+# their environment.)
+mkdir -p "$tmp/opts/ttp" "$tmp/nocodebin"
+gkey "$tmp/opts/ttp/demo.gpg" test-passphrase
+# A zbarimg that finds no QR code on the screen, as the real one does
+# with this exit status.
+printf '#!/bin/sh\nexit 4\n' > "$tmp/nocodebin/zbarimg"
+chmod +x "$tmp/nocodebin/zbarimg"
+# optrun OPTION ARGS...: run ttp with OPTION in SHELLOPTS, on the one
+# key in $tmp/opts, with $tmp/opttty for a terminal.
+optrun() {
+    local opt=$1
+    shift
+    env SHELLOPTS="$opt" XDG_CONFIG_HOME="$tmp/opts" "$BASH" -c "$ttp_main" ttp "$ttp" "$tmp/opttty" "$@"
+}
+# With errexit, ttp ended where a command that it expects to fail did:
+# before it had said that a passphrase was wrong, and in the middle of
+# reading its completion script.
+printf 'wrong-passphrase\n' > "$tmp/opttty"
+out=$(optrun errexit -x demo 2>&1)
+check "with errexit in the environment, a wrong passphrase is still reported" \
+    "1 ttp: that passphrase doesn't open demo's key" "$? $(printf '%s\n' "$out" | quiet)"
+check "with errexit in the environment, the completion script is still printed" \
+    "$(ttp_cmd --completion bash)" "$(optrun errexit --completion bash 2>&1)"
+# With nounset it ended at the first variable that isn't set, such as
+# DISPLAY here; and with keyword, bash takes the "a=b" among a command's
+# arguments away from the command.
+printf 'test-passphrase\n' > "$tmp/opttty"
+for opt in nounset keyword; do
+    out=$(optrun "$opt" -x demo 2>&1)
+    rc=$?
+    out=$(printf '%s\n' "$out" | tail -n 1)
+    check "with $opt in the environment, a code is still given" "0 6 digits" \
+        "$rc $(case "$out" in [0-9][0-9][0-9][0-9][0-9][0-9]) echo "6 digits" ;; *) echo "$out" ;; esac)"
+done
+# With noglob no key file is found.
+check "with noglob in the environment, the keys are still found" demo "$(optrun noglob -l 2> /dev/null)"
+# With pipefail, a zbarimg that found no QR code made a failure of
+# looking at the screen, where ttp goes on to ask for a paste.
+out=$(DISPLAY=:0 PATH="$tmp/nocodebin:$PATH" optrun pipefail -C 2>&1 < /dev/null)
+check "with pipefail in the environment, -C with no QR code on screen still asks for a paste" \
+    "1 Paste otpauth-migration:// or otpauth:// URIs, one per line, then an empty line:"$'\n'"ttp: no keys found" \
+    "$? $out"
         # stops, and ttp with it.  (python3 starts ttp in a session of
         # its own, which has no terminal.)
         out=$(python3 -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' \

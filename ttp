@@ -37,6 +37,17 @@
 # export QR code on screen, or paste its otpauth-migration:// URI.
 
 
+# ttp is written for bash as it starts by default, and the environment
+# can have it start otherwise (SHELLOPTS).  Some of those settings would
+# change what ttp does: ending it at the first command that fails or
+# the first variable that isn't set, as many here do and are (errexit,
+# nounset); calling a pipeline failed if any part of it did (pipefail);
+# not looking for files by pattern, so that no key is found (noglob);
+# and taking "a=b" among a command's arguments for a variable (keyword).
+# One would put every variable, the passphrase among them, in the
+# environment of gpg and the other programs ttp runs (allexport).
+set +a +e +f +k +u +o pipefail
+
 # Note whether the terminal takes UTF-8, which the locale is the only
 # sign of, then work in bytes whatever the locale.  The locale's name
 # doesn't settle it: it can name a locale that isn't installed, in
@@ -62,8 +73,10 @@ LC_ALL=C
 
 # ttp's patterns are written for a shell that tells capitals from small
 # letters, which the environment (BASHOPTS) can turn off: "-c" would
-# then be taken for "-C".
-shopt -u nocasematch
+# then be taken for "-C".  It can also have bash call it an error when
+# a pattern matches no file, as "*.gpg" does until the first key is
+# saved.
+shopt -u nocasematch failglob
 
 # A local variable is exported when the environment has a variable of
 # the same name, and these hold passphrases, keys and codes, which must
