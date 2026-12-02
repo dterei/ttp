@@ -1187,8 +1187,8 @@ check_contains "changed key file, the newest: -xc: gpg's reason" "encrypted mess
 check "changed key file, the newest: -xc: what it is, and what to do about it" \
     "$prog: chan?[2Jged's key, your newest, fails its integrity check, so the passphrase can't be checked with it; to add keys, move $tmp/dmg/chan?[2Jged.gpg away" \
     "$(printf '%s\n' "$out" | tail -n 1)"
-check "changed key file, the newest: -xc: no key saved, and no control character shown" "no no" \
-    "$(test -e "$tmp/dmg/after.gpg" && echo yes || echo no) $(case "$out" in *$'\033'*) echo yes ;; *) echo no ;; esac)"
+check "changed key file, the newest: -xc: no key saved, and no control character shown" "no 0" \
+    "$(test -e "$tmp/dmg/after.gpg" && echo yes || echo no) $(printf '%s\n' "$out" | grep -c $'\033')"
 mv "$tmp/dmg/"$'chan\033[2Jged.gpg' "$tmp/changed.moved"
 out=$(keydir=$tmp/dmg ttydev=$tmp/answers main -xc after 2>&1 <<< "$key")
 check "changed key file moved away: -xc saves the key" "0 yes" \
@@ -4140,7 +4140,7 @@ for opt in nounset keyword; do
     rc=$?
     out=$(printf '%s\n' "$out" | tail -n 1)
     check "with $opt in the environment, a code is still given" "0 6 digits" \
-        "$rc $(case "$out" in [0-9][0-9][0-9][0-9][0-9][0-9]) echo "6 digits" ;; *) echo "$out" ;; esac)"
+        "$rc $(printf '%s\n' "$out" | sed 's/^[0-9][0-9][0-9][0-9][0-9][0-9]$/6 digits/')"
 done
 # With noglob no key file is found.
 check "with noglob in the environment, the keys are still found" demo "$(optrun noglob -l 2> /dev/null)"
@@ -4438,8 +4438,8 @@ if command -v python3 > /dev/null; then
             "ttp: gpg-agent isn't set to let gpg ask for the passphrase itself (allow-loopback-pinentry in gpg-agent.conf, which GnuPG before 2.1.12 needs for it); with -n first, ttp asks for it itself" "$out"
         check_contains "on a terminal, an agent that doesn't let gpg ask: exit status" "[exit 1]" "$out"
         on_terminal -s 'Passphrase: ' test-passphrase -- env GNUPGHOME="$loophome" "$BASH" "$ttp" -n -x demo
-        check "on a terminal, an agent that doesn't let gpg ask: -n gives the code all the same" "1 yes" \
-            "$(printf '%s\n' "$out" | grep -c -E '^[0-9]{6}$') $(case "$out" in *'[exit 0]'*) echo yes ;; *) echo no ;; esac)"
+        check "on a terminal, an agent that doesn't let gpg ask: -n gives the code all the same" "1 1" \
+            "$(printf '%s\n' "$out" | grep -c -E '^[0-9]{6}$') $(printf '%s\n' "$out" | grep -c -F '[exit 0]')"
     else
         echo "  (no gpg-agent can be started here; skipping the test of one that doesn't let gpg ask)"
     fi
