@@ -1880,9 +1880,11 @@ check "-xc, the newest key file one that gpg doesn't say passed its integrity ch
     "$prog: gpg didn't report that $tmp/passed/passed.gpg passed its integrity check, so $prog won't use what it printed"$'\n'"$prog: couldn't decrypt passed's key, your newest, to check the passphrase" \
     "$(printf '%s\n' "$out" | tail -n 2)"
 # gpg before 2.2.8 went on by itself where data had no integrity check,
-# under some ciphers.  The stand-in says what such a gpg says of the
-# file with no check of an earlier test: ttp says of it what it says
-# with a gpg that fails the file, and no more.
+# under some ciphers (before 2.1.9, under any), and so does a later
+# one that is set to go on (ignore-mdc-error).  The stand-in says what
+# such a gpg says of the file with no check of an earlier test, which
+# is under AES: ttp says of it what it says with a gpg that fails the
+# file, and no more.
 printf '%s\n' '[GNUPG:] NEED_PASSPHRASE_SYM 7 3 2' '[GNUPG:] BEGIN_DECRYPTION' '[GNUPG:] DECRYPTION_INFO 0 7' \
     '[GNUPG:] PLAINTEXT 62 0 ' '[GNUPG:] PLAINTEXT_LENGTH 33' '[GNUPG:] DECRYPTION_OKAY' '[GNUPG:] END_DECRYPTION' \
     > "$tmp/gpg-said"
@@ -1894,6 +1896,17 @@ check "a file with no integrity check that gpg decrypts all the same: says why i
     "$(printf '%s\n' "$out" | grep "^$prog: ")"
 check "a file with no integrity check that gpg decrypts all the same: no code" no \
     "$(printf '%s\n' "$out" | grep -q '^[0-9]\{6\}$' && echo yes || echo no)"
+# Nor does -c call such a file damaged when it is the newest: it has no
+# check to fail, and ttp has said what can be done about it.
+mkdir -p "$tmp/unch"
+cp "$tmp/config/ttp/nocheck.gpg" "$tmp/unch/nocheck.gpg"
+printf '%s\n' test-passphrase test-passphrase test-passphrase > "$tmp/answers"
+out=$(keydir=$tmp/unch ttydev=$tmp/answers gpgcmd=$tmp/saidbin/gpg main -xc new 2>&1 <<< "$key")
+check "-xc, the newest key file one with no integrity check that gpg decrypts all the same: nothing saved" "1 no" \
+    "$? $(test -e "$tmp/unch/new.gpg" && echo yes || echo no)"
+check "-xc, the newest key file one with no integrity check that gpg decrypts all the same: says why it isn't used, and doesn't call it damaged" \
+    "$prog: $tmp/unch/nocheck.gpg has no integrity check, so $prog won't use it; if you trust the file, 'gpg --ignore-mdc-error -d' shows the key in it: move the file away, then save the key again with '$prog -c'"$'\n'"$prog: couldn't decrypt nocheck's key, your newest, to check the passphrase" \
+    "$(printf '%s\n' "$out" | grep "^$prog: ")"
 # gpg's account is read a line at a time.  A line of it can end with
 # the name that a file had when it was encrypted, which whoever made the
 # file chose: the words within such a line are not gpg's.
@@ -2435,12 +2448,14 @@ echo "NOT!VALID" | "$real_gpg" --batch --pinentry-mode loopback -q --passphrase-
 check "-xc when the newest key file holds no key: prints its question and no more" "1 $question" \
     "$(apart "$real_gpg" 'test-passphrase\n' -xc second <<< "$key")"
 echo "not a key" > "$tmp/apart/planted.gpg"
-check "-xc when the newest key file can't be decrypted: prints its question and no more" "1 $question" \
+check "-xc when the newest key file is one that ttp won't use: prints its question and no more" "1 $question" \
     "$(apart "$real_gpg" 'test-passphrase\n' -xc second <<< "$key")"
 cp "$tmp/changed.moved" "$tmp/apart/planted.gpg"
 check "-xc when the newest key file fails its integrity check: prints its question and no more" "1 $question" \
     "$(apart "$real_gpg" 'test-passphrase\n' -xc second <<< "$key")"
 rm -f "$tmp/apart/planted.gpg"
+check "-xc when gpg can't decrypt the newest key file: prints its question and no more" "1 $question" \
+    "$(apart "$tmp/brokenbin/gpg" 'test-passphrase\n' -xc second <<< "$key")"
 gpg_saving "$tmp/bad-nocheck"
 check "-xc when gpg saves a key that ttp wouldn't open: prints its question and no more" "1 $question" \
     "$(apart "$tmp/badencbin/gpg" 'test-passphrase\n' -xc second <<< "$key")"
@@ -2839,6 +2854,21 @@ check "-xR, file that isn't a key: not asked about" no \
 check_contains "-xR, the answers end: the key is skipped" "these keys were left as they were: k6, k7" "$out"
 check "-xR, file that isn't a key: left alone" "not a key" "$(cat "$tmp/rkeys/k7.gpg")"
 check "-xR, file that isn't a key: the others are done" "$key" "$(opens k5 pass-newer)"
+# Nor is one asked about that fails its integrity check: no other
+# passphrase would open it either.
+mkdir -p "$tmp/rdmg"
+cp "$tmp/whole.gpg" "$tmp/rdmg/good.gpg"
+cp "$tmp/changed.backup" "$tmp/rdmg/bad.gpg"
+printf '%s\n' test-passphrase pass-new pass-new > "$tmp/answers"
+out=$(keydir=$tmp/rdmg ttydev=$tmp/answers main -xR 2>&1)
+check "-xR, a key file that fails its integrity check: exit status, and the summary" "1 Re-encrypted 1 of 2 keys." \
+    "$? $(printf '%s\n' "$out" | grep Re-encrypted)"
+check_contains "-xR, a key file that fails its integrity check: message" \
+    "couldn't decrypt bad's key; leaving it as it is" "$out"
+check "-xR, a key file that fails its integrity check: not asked about" no \
+    "$(printf '%s\n' "$out" | grep -q 'Passphrase for bad' && echo yes || echo no)"
+check "-xR, a key file that fails its integrity check: left alone, and the other is done" "same $key" \
+    "$(cmp -s "$tmp/changed.backup" "$tmp/rdmg/bad.gpg" && echo same || echo changed) $(gopens "$tmp/rdmg/good.gpg" pass-new)"
 rm -f "$tmp/rkeys/k7.gpg"
 
 # Names are shown without their control characters by -R and -c too.
