@@ -3967,12 +3967,27 @@ own_home '' -l
 # start whatever ttp did, there is nothing to learn.  (gpgconf 2.1.11
 # lists every directory whichever is asked for, each after its name,
 # with a colon, a comma or a percent sign in it written as %3a, %2c or
-# %25.)
+# %25.  What is made of that list here is tried, with such a gpgconf,
+# on a home that has all three in its name, and "%2c" as well.)
+# listed_socket: the path of the agent's socket in such a list.
+listed_socket() {
+    sed -n 's/^agent-socket://p' | sed -e 's/%3a/:/g' -e 's/%2c/,/g' -e 's/%25/%/g'
+}
 agent_socket=$(GNUPGHOME=$tmp/ownhome/gnupg gpgconf --list-dirs agent-socket 2> /dev/null)
 case "$agent_socket" in
     *$'\n'*)
-        agent_socket=$(printf '%s\n' "$agent_socket" | sed -n 's/^agent-socket://p' |
-            sed -e 's/%3a/:/g' -e 's/%2c/,/g' -e 's/%25/%/g')
+        agent_socket=$(printf '%s\n' "$agent_socket" | listed_socket)
+        mkdir -p "$tmp/o:,%2c"
+        out=$(GNUPGHOME="$tmp/o:,%2c" gpgconf --list-dirs agent-socket 2> /dev/null | listed_socket)
+        case "$out" in
+            "$tmp"/*)
+                check "the path of gpg-agent's socket, from gpgconf's list of every directory" \
+                    "$tmp/o:,%2c/S.gpg-agent" "$out"
+                ;;
+            *)
+                echo "  (gpgconf names no socket for gpg-agent in the home that it is given; skipping the check of its list of every directory)"
+                ;;
+        esac
         ;;
 esac
 if test -n "$agent_socket" && test ${#agent_socket} -lt 100; then
