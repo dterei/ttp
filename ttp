@@ -43,10 +43,14 @@
 # the first variable that isn't set, as many here do and are (errexit,
 # nounset); calling a pipeline failed if any part of it did (pipefail);
 # not looking for files by pattern, so that no key is found (noglob);
-# and taking "a=b" among a command's arguments for a variable (keyword).
-# One would put every variable, the passphrase among them, in the
-# environment of gpg and the other programs ttp runs (allexport).
-set +a +e +f +k +u +o pipefail
+# taking "a=b" among a command's arguments for a variable (keyword);
+# and running each program as a job of its own, as a shell that is
+# typed at does and passes on with "export SHELLOPTS": ttp then can't
+# put the terminal back when gpg is interrupted at its prompt
+# (monitor).  One would put every variable, the passphrase among them,
+# in the environment of gpg and the other programs ttp runs
+# (allexport).
+set +a +e +f +k +m +u +o pipefail
 
 # Note whether the terminal takes UTF-8, which the locale is the only
 # sign of, then work in bytes whatever the locale.  The locale's name

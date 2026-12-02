@@ -4141,6 +4141,17 @@ if command -v python3 > /dev/null; then
             sh "$BASH" "$ttp" "$agenthome"
         check "Control-C at gpg's prompt, ttp's input elsewhere: ends ttp, and the terminal echoes again" \
             "status 130 0" "$(printf '%s\n' "$out" | grep -o 'status [0-9]*') $(printf '%s\n' "$out" | grep -x '[01]')"
+        # A shell that is typed at runs each program as a job of its
+        # own (monitor), and passes that on to the scripts it runs after
+        # "export SHELLOPTS".  ttp then couldn't put the terminal back:
+        # as a job in the background it was stopped for trying.  It
+        # turns the setting off as it starts.
+        # shellcheck disable=SC2016
+        on_terminal -s 'Enter passphrase: ' '^C' -- sh -c \
+            'trap : INT; env SHELLOPTS=monitor GNUPGHOME="$3" "$1" "$2" -x demo; echo "status $?"; stty -a | tr " ;" "\n\n" | grep -c -x -e -echo; :' \
+            sh "$BASH" "$ttp" "$agenthome"
+        check "Control-C at gpg's prompt, with monitor in the environment: ends ttp, and the terminal echoes again" \
+            "status 130 0" "$(printf '%s\n' "$out" | grep -o 'status [0-9]*') $(printf '%s\n' "$out" | grep -x '[01]')"
         # Control-\ does nothing there.  It would end gpg, with the
         # terminal left not echoing (and it ended the bash of macOS as
         # well), so ttp has the signal ignored, by itself and by what it
