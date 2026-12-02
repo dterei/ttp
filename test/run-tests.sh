@@ -4487,22 +4487,31 @@ if mkfifo "$tmp/fifo" 2> /dev/null; then
         # job ends it after five seconds, as in "limited" above and for
         # the same reasons.  (Older bash says on stderr that a job was
         # terminated.)
+        #
+        # ttp should be at its prompt still.  If it has ended instead,
+        # "wait" isn't asked how: other commands have finished since
+        # then, after which a bash before 4.3 can answer for another
+        # process (see "limited").
         rm -f "$tmp/limited-done"
-        {
-            kill -TERM "$pid"
-            (
-                for ((i = 0; i < 50; i++)); do
-                    sleep 0.1 || sleep 1
-                    test -e "$tmp/limited-done" && exit
-                done
-                kill -KILL "$pid"
-            ) > /dev/null &
-            timer=$!
-            wait "$pid"
-            rc=$?
-            : > "$tmp/limited-done"
-            wait "$timer"
-        } 2> /dev/null
+        if kill -0 "$pid" 2> /dev/null; then
+            {
+                kill -TERM "$pid"
+                (
+                    for ((i = 0; i < 50; i++)); do
+                        sleep 0.1 || sleep 1
+                        test -e "$tmp/limited-done" && exit
+                    done
+                    kill -KILL "$pid"
+                ) > /dev/null &
+                timer=$!
+                wait "$pid"
+                rc=$?
+                : > "$tmp/limited-done"
+                wait "$timer"
+            } 2> /dev/null
+        else
+            rc="ended before the signal"
+        fi
         check "a prompt stopped by a signal, the terminal $now: killed by it" 143 "$rc"
         exec 9>&-
         case $now in
