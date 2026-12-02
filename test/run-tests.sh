@@ -3617,8 +3617,12 @@ check "runs with a GnuPG home of their own: -xr with -n" 0 "$?"
 own_home '' -l
 # An agent would have made its socket here.  Where gpg can't say where
 # that is, or the path is too long for a socket, so that no agent could
-# start whatever ttp did, there is nothing to learn.
+# start whatever ttp did, there is nothing to learn.  (gpgconf 2.1.11
+# lists every directory whichever is asked for, each after its name.)
 agent_socket=$(GNUPGHOME=$tmp/ownhome/gnupg gpgconf --list-dirs agent-socket 2> /dev/null)
+case "$agent_socket" in
+    *$'\n'*) agent_socket=$(printf '%s\n' "$agent_socket" | sed -n 's/^agent-socket://p') ;;
+esac
 if test -n "$agent_socket" && test ${#agent_socket} -lt 100; then
     check "no gpg-agent is started with -n, or by the modes that save keys" no \
         "$(test -e "$agent_socket" && echo yes || echo no)"
@@ -4238,17 +4242,27 @@ if command -v python3 > /dev/null; then
             "$(printf '%s\n' "$out" | grep -c -E '(^| )[0-9]{6}$') $(printf '%s\n' "$out" | grep -q test-passphrase && echo yes || echo no)"
         check_contains "on a terminal, without -n: exit status" "[exit 0]" "$out"
 
-        # With -n, what gpg-agent remembers is of no use.  The agent is
+        # With -n, what gpg-agent remembers is of no use.  Some agents
+        # hold the passphrase by now, from the check above in which gpg
+        # asked for it and it opened the key (those of GnuPG 2.1.11 and
+        # 2.5.24 do): then gpg asks for nothing here.  One that asks is
         # handed the passphrase to keep (in hexadecimal, under the name
         # gpg asks for it by: S and the salt in the key file), as an
-        # agent that remembers one would have it by now.  When it then
-        # answers gpg with it, ttp needs no passphrase; with -n it asks
-        # all the same, and a wrong answer is still wrong.
-        salt=$("$real_gpg" --batch --list-only --list-packets "$tmp/config/ttp/demo.gpg" 2> /dev/null |
-            sed -n 's/.*salt \([0-9A-Fa-f]\{16\}\).*/\1/p' | tr abcdef ABCDEF)
-        GNUPGHOME=$agenthome gpg-connect-agent \
-            "PRESET_PASSPHRASE S$salt -1 746573742D70617373706872617365" /bye > /dev/null 2>&1
+        # agent that remembers one would have it by now.  (Only then:
+        # the agent of 2.1.11 forgets what it remembered when it is
+        # handed one this way.)  When the agent then answers gpg with
+        # it, ttp needs no passphrase; with -n it asks all the same,
+        # and a wrong answer is still wrong.
         on_terminal -s 'Enter passphrase: ' not-the-passphrase -- env GNUPGHOME="$agenthome" "$BASH" "$ttp" -x demo
+        case $out in
+            *'Enter passphrase: '*)
+                salt=$("$real_gpg" --batch --list-only --list-packets "$tmp/config/ttp/demo.gpg" 2> /dev/null |
+                    sed -n 's/.*salt \([0-9A-Fa-f]\{16\}\).*/\1/p' | tr abcdef ABCDEF)
+                GNUPGHOME=$agenthome gpg-connect-agent \
+                    "PRESET_PASSPHRASE S$salt -1 746573742D70617373706872617365" /bye > /dev/null 2>&1
+                on_terminal -s 'Enter passphrase: ' not-the-passphrase -- env GNUPGHOME="$agenthome" "$BASH" "$ttp" -x demo
+                ;;
+        esac
         case $out in
             *'Enter passphrase: '*)
                 echo "  (gpg-agent doesn't answer with a passphrase it was given to keep; skipping the test of -n beside one that does)"
