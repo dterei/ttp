@@ -1976,6 +1976,34 @@ else
     newer_form=
 fi
 rm -f "$tmp/config/ttp/ocb.gpg"
+# Not every gpg that reads such a key file can write one: the 2.2
+# releases from 2.2.21 on can't.  So here is one that gpg 2.4.4 saved,
+# with ttp's settings: the RFC key again, under the test passphrase.
+# With a gpg that decrypts it, ttp uses it like any other key; with one
+# that doesn't, ttp shows no key.
+printf '\214\115\005\011\002\003\012\116\064\207\067\255\002\204\076\377\352\066\300\061\317\021\061\122\105\235\276\037\346\036\021\051\151\166\044\023\334\055\347\326\071\006\246\245\226\024\176\112\010\101\165\354\362\026\055\140\256\017\104\004\164\272\264\050\227\007\367\014\042\132\263\116\345\307\024\244\265\135\227\324\122\001\011\002\020\241\227\114\374\222\205\157\203\001\175\137\007\243\221\347\030\143\363\266\045\221\156\012\203\072\125\236\275\242\010\030\315\307\365\033\300\362\306\223\337\070\100\307\102\303\211\322\372\362\302\134\025\356\324\234\033\363\216\242\201\162\204\004\110\112\232\334\116\026\204\347\112\137\340\233\317\023\126' \
+    > "$tmp/config/ttp/saved-ocb.gpg"
+if test "$(printf 'test-passphrase\n' | "$real_gpg" --batch --pinentry-mode loopback -q --passphrase-fd 0 \
+        -d "$tmp/config/ttp/saved-ocb.gpg" 2> /dev/null)" = "$key"; then
+    check_kind "saved key file in gpg's newer form: kind" current "$tmp/config/ttp/saved-ocb.gpg"
+    run -xv saved-ocb
+    check "saved key file in gpg's newer form: -xv shows the key" \
+        "0 otpauth://totp/saved-ocb?secret=$key&issuer=saved-ocb" "$rc $(printf '%s\n' "$out" | grep otpauth)"
+    runt 'wrong-passphrase\n' -n -xv saved-ocb
+    check "saved key file in gpg's newer form, wrong passphrase: shows no key" "1 no" \
+        "$rc $(printf '%s\n' "$out" | grep -q otpauth && echo yes || echo no)"
+    runt 'test-passphrase\n' -xr saved-ocb
+    check "saved key file in gpg's newer form: -xr: exit status" 0 "$rc"
+    check_kind "saved key file in gpg's newer form: -xr: still current" current "$tmp/config/ttp/saved-ocb.gpg"
+    run -xv saved-ocb
+    check "saved key file in gpg's newer form: -xr: same key" \
+        "0 otpauth://totp/saved-ocb?secret=$key&issuer=saved-ocb" "$rc $(printf '%s\n' "$out" | grep otpauth)"
+else
+    run -xv saved-ocb
+    check "saved key file in gpg's newer form, with a gpg that can't read it: shows no key" "1 no" \
+        "$rc $(printf '%s\n' "$out" | grep -q otpauth && echo yes || echo no)"
+fi
+rm -f "$tmp/config/ttp/saved-ocb.gpg"
 # Some versions of gpg (2.2.21 to 2.2.27 at least, and 2.3.0 to 2.3.2)
 # can decrypt such a key file, but don't pass over its data when they
 # only list the file: they read on inside the data, and list what they
