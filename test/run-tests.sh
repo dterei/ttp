@@ -831,6 +831,17 @@ check "pass_note: the key's name, when there is one" \
     "$prog: this passphrase $tabbed_note: for a code, or for -v, put -n first ('$prog -n my bank')" \
     "$(pass_note $'a\tb' "my bank" 2>&1)"
 check "pass_note: is said on stderr" "" "$(pass_note $'a\tb' 2> /dev/null)"
+# The key is saved by then: the note is no failure, nor is it one where
+# nothing can be written to stderr.
+check "pass_note: succeeds, with stderr closed too" "0 0" \
+    "$(pass_note $'a\tb' 2> /dev/null; echo $?) $( (pass_note $'a\tb' 2>&-; echo $?) 2> /dev/null)"
+# gpg's own prompt takes a question mark alone for a request for help,
+# and asks again: it never hands one on.
+check "pass_note: a question mark alone" \
+    "$prog: this passphrase is a question mark alone, which gpg's own prompt takes for a request for help: for a code, or for -v, put -n first ('$prog -n service')" \
+    "$(pass_note '?' 2>&1)"
+check "pass_note: nothing to say of two question marks, of one among other characters, or of another character alone" "" \
+    "$(pass_note '??' 2>&1; pass_note 'a?' 2>&1; pass_note '?b' 2>&1; pass_note 'x' 2>&1)"
 for char in $'\001' $'\033' $'\037' $'\177'; do
     string_bytes "$char"
     check_contains "pass_note: control character ${bytes[0]}" "this passphrase $tabbed_note" \

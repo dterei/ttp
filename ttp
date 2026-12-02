@@ -1319,17 +1319,23 @@ pass_forms() {
 
 # Say so if $1, the passphrase that a key was just saved with, is one
 # that gpg's own prompt would not hand on as it was typed: that prompt
-# takes a tab for a space, drops other control characters, and takes
-# 255 bytes at most (501 with gpg 2.1).  Such a key opens only where
-# ttp reads the passphrase itself, which for a code and for -v is with
-# -n.  $2 is the key's name as it is shown, if one key was saved.
+# takes a tab for a space, drops other control characters, takes 255
+# bytes at most (501 with gpg 2.1), and takes a question mark alone for
+# a request for help.  Such a key opens only where ttp reads the
+# passphrase itself, which for a code and for -v is with -n.  $2 is the
+# key's name as it is shown, where -c or -r saved the one key.
 # (What that prompt makes of the bytes 0x80 to 0x9f depends on the gpg
 # and on the system, which can't be told from here: see pass_forms.)
+# The key is saved by now, so this never fails, even where nothing
+# can be written to stderr.
 pass_note() {
     local why=
     case "$1" in
         *[[:cntrl:]]*)
             why="has a tab or a control character in it, which gpg's own prompt wouldn't pass on as typed"
+            ;;
+        '?')
+            why="is a question mark alone, which gpg's own prompt takes for a request for help"
             ;;
         *)
             test ${#1} -le 255 || why="is longer than gpg's own prompt takes (255 bytes, or 501 with GnuPG 2.1)"
@@ -1338,6 +1344,7 @@ pass_note() {
     test -n "$why" || return 0
     printf "%s: this passphrase %s: for a code, or for -v, put -n first ('%s -n %s')\n" \
         "$prog" "$why" "$prog" "${2:-service}" >&2
+    return 0
 }
 
 # Print the key in key file $1, of the kind in $kind, decrypted with
