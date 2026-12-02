@@ -483,8 +483,15 @@ totp() {
     # A code pasted in its last seconds often arrives after it expires.
     i=$(( period - now % period ))
     if test -n "${warn_expiry-}" && ((i <= 5)); then
-        echo "$prog: this code expires in ${i}s" >&2
+        # In a subshell whose stdout is stderr from its start, as the
+        # note about -n is written, and for the same reason: with bash
+        # 3.2 on macOS, a warning that couldn't be written would be
+        # kept, and written after the code, where the code went.
+        ( echo "$prog: this code expires in ${i}s" ) >&2
     fi
+    # The code is printed by now: a warning that couldn't be written,
+    # as with stderr closed, is no failure.
+    return 0
 }
 
 # Print bytes $@ as base32, without padding.
@@ -2292,6 +2299,9 @@ main() {
                 printf "%s: these keys use older encryption; upgrade them all with '%s -R', or each with '%s -r service': %s\n" \
                     "$prog" "$prog" "$prog" "$old" >&2
             fi
+            # The names are listed by now: a report that couldn't be
+            # written, as with stderr closed, is no failure.
+            true
             ;;
         *)
             usage

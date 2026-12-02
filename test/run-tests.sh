@@ -313,6 +313,20 @@ check "expiry: 60 second period, 35 seconds left" "" \
     "$(expiry "otpauth://totp/a?secret=$key&period=60" 85)"
 check "expiry: no warning unless asked" "" "$({ printf '%s\n' "$key" | totp 59 > /dev/null; } 2>&1)"
 check "expiry: the code is unchanged" 287082 "$(printf '%s\n' "$key" | warn_expiry=1 totp 59 2> /dev/null)"
+# The code is printed before the warning: where the warning can't be
+# written, that is no failure.  ttp gives no code when totp fails.
+# So it is with stderr closed, and with a stderr that isn't open for
+# writing: which is what totp finds when ttp was started with stderr
+# closed, as bash has by then opened the script, or a pipe, under that
+# number.
+#
+# And nothing of the warning follows the code on stdout.  With bash 3.2
+# on macOS it would, were the warning not written in a subshell, as
+# the note about -n is.  Only a run on macOS shows that.
+out=$( { printf '%s\n' "$key" | warn_expiry=1 totp 59 2>&-; } 2> /dev/null)
+check "expiry: with stderr closed, the code all the same, and no failure" "287082 0" "$out $?"
+out=$(printf '%s\n' "$key" | warn_expiry=1 totp 59 2< /dev/null)
+check "expiry: with a stderr that isn't open for writing, the code alone, and no failure" "287082 0" "$out $?"
 
 # expect_error NAME MESSAGE INPUT
 expect_error() {
@@ -1141,6 +1155,12 @@ check "legacy key, listed as gpg 2.5 lists it: kind" legacy \
     "$(gpgcmd=$tmp/gpg25bin/gpg key_kind "$tmp/config/ttp/legacy.gpg")"
 "$BASH" "$ttp" -l > /dev/null 2> "$tmp/stderr"
 check_contains "legacy key: -l says it uses older encryption" "older encryption" "$(cat "$tmp/stderr")"
+# Where it can't say so, as with stderr closed, the keys are listed all
+# the same, and that is no failure.
+"$BASH" "$ttp" -l > "$tmp/stdout" 2>&-
+rc=$?
+check "legacy key: -l with stderr closed: the keys are listed, and no failure" "0 legacy" \
+    "$rc $(grep -x legacy "$tmp/stdout")"
 before=$(echo "$key" | totp)
 ttp_cmd -x legacy > "$tmp/stdout" 2> "$tmp/stderr"
 rc=$?
