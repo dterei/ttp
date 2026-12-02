@@ -3811,10 +3811,15 @@ own_home '' -l
 # An agent would have made its socket here.  Where gpg can't say where
 # that is, or the path is too long for a socket, so that no agent could
 # start whatever ttp did, there is nothing to learn.  (gpgconf 2.1.11
-# lists every directory whichever is asked for, each after its name.)
+# lists every directory whichever is asked for, each after its name,
+# with a colon, a comma or a percent sign in it written as %3a, %2c or
+# %25.)
 agent_socket=$(GNUPGHOME=$tmp/ownhome/gnupg gpgconf --list-dirs agent-socket 2> /dev/null)
 case "$agent_socket" in
-    *$'\n'*) agent_socket=$(printf '%s\n' "$agent_socket" | sed -n 's/^agent-socket://p') ;;
+    *$'\n'*)
+        agent_socket=$(printf '%s\n' "$agent_socket" | sed -n 's/^agent-socket://p' |
+            sed -e 's/%3a/:/g' -e 's/%2c/,/g' -e 's/%25/%/g')
+        ;;
 esac
 if test -n "$agent_socket" && test ${#agent_socket} -lt 100; then
     check "no gpg-agent is started with -n, or by the modes that save keys" no \
