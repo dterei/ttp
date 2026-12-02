@@ -1271,15 +1271,28 @@ out=$(noagent='' keydir=$tmp/zdmg ttydev=$tmp/answers main -n -x squashed 2>&1)
 check "key file that can't be uncompressed: -n -x: the key couldn't be decrypted, and no code" \
     "1 $prog: couldn't decrypt squashed's key no" \
     "$? $(printf '%s\n' "$out" | tail -n 1) $(printf '%s\n' "$out" | grep -q '^[0-9]\{6\}$' && echo yes || echo no)"
-# GnuPG 2.4.9 puts that in its account as well, and every gpg says the
-# same of the other way of compressing (bzip2) in words of its own.
-# This stand-in fails as gpg does, having said what is in $tmp/gpg-said
-# in its account and what is in $tmp/gpg-says besides.  Each of those
-# is taken for the file's fault by itself, as the account of a failed
-# integrity check is.  Not so the words of an account inside another of
-# its lines, which can end with a name that whoever made the file chose.
-mkdir -p "$tmp/failbin"
-cat > "$tmp/failbin/gpg" <<EOF
+# Every gpg says the same of the other way of compressing (bzip2), with
+# a number for what is wrong with the data, and by its source GnuPG
+# 2.4.9 says both without the "Fatal" and adds a line to its account.
+# This stand-in fails as gpg does, having said what is in $tmp/gpg-says,
+# and in its account what is in $tmp/gpg-said.  Below, each line has
+# what gpg fails with, whether that is the file's fault, what gpg says
+# and what it puts in its account (each in one line, or in more).  The
+# fault is the file's, too, where its data asks for a dictionary, which
+# gpg has none of: of that gpg says a number after the words.  It is not
+# the file's where gpg had no memory to uncompress with, which it says
+# in the same words with the number for that after them (and with the
+# same line in its account), or in words much like them where it could
+# not so much as start.  Nor where the words stand inside another line
+# of gpg's, as the name of what was encrypted can, which gpg says when
+# it is set to say more; nor where gpg didn't begin to decrypt, as with
+# a file that it can't open, whose name it says: GnuPG 2.2 and older
+# say a newline in the name of such a file as it is, so that the words
+# can start a line.  And a line of the account counts only by itself,
+# to be safe: one ends with a name that whoever made the file chose,
+# though gpg writes a space or a newline in it as "%20" or "%0A".
+mkdir -p "$tmp/dmgbin"
+cat > "$tmp/dmgbin/gpg" <<EOF
 #!/bin/sh
 case " \$* " in
     *" -d "*)
@@ -1291,34 +1304,40 @@ case " \$* " in
 esac
 exec "$real_gpg" "\$@"
 EOF
-chmod +x "$tmp/failbin/gpg"
-for what in "gpg's words for data that can't be uncompressed" "its words for the other compression" \
-    "its account of data that can't be uncompressed" "its account for the other compression" \
-    "its account of a failed integrity check" "BADMDC inside another line of its account" \
-    "ERROR zlib.inflate inside another line of its account" \
-    "ERROR bzip2.inflate inside another line of its account"; do
-    : > "$tmp/gpg-said"
-    echo "gpg: something of its own went wrong" > "$tmp/gpg-says"
-    set -- "$prog: good's key, your newest, is damaged, so the passphrase can't be checked with it; to add keys, move $tmp/dmg/good.gpg away"
-    case $what in
-        "gpg's words"*) echo "gpg: Fatal: zlib inflate problem: invalid block type" > "$tmp/gpg-says" ;;
-        "its words"*) echo "gpg: Fatal: bz2lib inflate problem: rc=-4" > "$tmp/gpg-says" ;;
-        "its account of data"*) echo "[GNUPG:] ERROR zlib.inflate 33554521" > "$tmp/gpg-said" ;;
-        "its account for"*) echo "[GNUPG:] ERROR bzip2.inflate 33554521" > "$tmp/gpg-said" ;;
-        "its account of a failed"*) echo "[GNUPG:] BADMDC" > "$tmp/gpg-said" ;;
-        *)
-            case $what in
-                BADMDC*) echo "[GNUPG:] PLAINTEXT 62 0 [GNUPG:] BADMDC" ;;
-                *zlib*) echo "[GNUPG:] PLAINTEXT 62 0 [GNUPG:] ERROR zlib.inflate 33554521" ;;
-                *) echo "[GNUPG:] PLAINTEXT 62 0 [GNUPG:] ERROR bzip2.inflate 33554521" ;;
-            esac > "$tmp/gpg-said"
-            set -- "$prog: couldn't decrypt good's key, your newest, to check the passphrase"
-            ;;
+chmod +x "$tmp/dmgbin/gpg"
+while IFS='|' read -r what fault says said; do
+    printf '%b\n' "$says" > "$tmp/gpg-says"
+    if [ -n "$said" ]; then printf '%b\n' "$said"; fi > "$tmp/gpg-said"
+    case $fault in
+        yes) set -- "$prog: good's key, your newest, is damaged, so the passphrase can't be checked with it; to add keys, move $tmp/dmg/good.gpg away" ;;
+        *) set -- "$prog: couldn't decrypt good's key, your newest, to check the passphrase" ;;
     esac
-    out=$(keydir=$tmp/dmg ttydev=$tmp/answers gpgcmd=$tmp/failbin/gpg main -xc after 2>&1 <<< "$key")
+    out=$(keydir=$tmp/dmg ttydev=$tmp/answers gpgcmd=$tmp/dmgbin/gpg main -xc after 2>&1 <<< "$key")
     check "-xc when gpg fails with $what: exit status, and whether the file is called damaged" "1 $1" \
         "$? $(printf '%s\n' "$out" | tail -n 1)"
-done
+done <<'EOF'
+gpg's words for data that can't be uncompressed|yes|gpg: Fatal: zlib inflate problem: invalid block type|[GNUPG:] BEGIN_DECRYPTION
+the same as GnuPG 2.4.9 has it|yes|gpg: AES256.CFB encrypted data\ngpg: zlib inflate problem: invalid stored block lengths|[GNUPG:] BEGIN_DECRYPTION\n[GNUPG:] ERROR zlib.inflate 33554521
+its words, with more said after them|yes|gpg: zlib inflate problem: invalid block type\ngpg: secmem usage: 64/65536 bytes in 2 blocks|[GNUPG:] BEGIN_DECRYPTION\n[GNUPG:] ERROR zlib.inflate 33554521
+its number for data that asks for a dictionary|yes|gpg: Fatal: zlib inflate problem: rc=2|[GNUPG:] BEGIN_DECRYPTION
+its words after a name that has "gpg: Fatal: " in it|yes|gpg: original file name='gpg: Fatal: '\ngpg: Fatal: zlib inflate problem: invalid block type|[GNUPG:] BEGIN_DECRYPTION
+its words for the other compression|yes|gpg: Fatal: bz2lib inflate problem: rc=-4|[GNUPG:] BEGIN_DECRYPTION
+its other number for the other compression|yes|gpg: Fatal: bz2lib inflate problem: rc=-5|[GNUPG:] BEGIN_DECRYPTION
+the same for the other compression as GnuPG 2.4.9 has it|yes|gpg: AES256.CFB encrypted data\ngpg: bz2lib inflate problem: rc=-4|[GNUPG:] BEGIN_DECRYPTION\n[GNUPG:] ERROR bzip2.inflate 33554521
+its number for the other compression, with more said after it|yes|gpg: bz2lib inflate problem: rc=-5\ngpg: secmem usage: 64/65536 bytes in 2 blocks|[GNUPG:] BEGIN_DECRYPTION\n[GNUPG:] ERROR bzip2.inflate 33554521
+its account of a failed integrity check|yes|gpg: something of its own went wrong|[GNUPG:] BADMDC
+no memory to uncompress with|no|gpg: Fatal: zlib inflate problem: rc=-4|[GNUPG:] BEGIN_DECRYPTION
+no memory to uncompress with, as GnuPG 2.4.9 has it|no|gpg: AES256.CFB encrypted data\ngpg: zlib inflate problem: rc=-4|[GNUPG:] BEGIN_DECRYPTION\n[GNUPG:] ERROR zlib.inflate 33554521
+no memory for the other compression|no|gpg: Fatal: bz2lib inflate problem: rc=-3|[GNUPG:] BEGIN_DECRYPTION
+no memory for the other compression, as GnuPG 2.4.9 has it|no|gpg: bz2lib inflate problem: rc=-3|[GNUPG:] BEGIN_DECRYPTION\n[GNUPG:] ERROR bzip2.inflate 33554521
+no memory to start uncompressing with|no|gpg: Fatal: zlib problem: out of core|[GNUPG:] BEGIN_DECRYPTION
+the words inside the name of what was encrypted|no|gpg: original file name='gpg: Fatal: zlib inflate problem: x'|[GNUPG:] BEGIN_DECRYPTION
+the words for the other compression inside such a name|no|gpg: original file name='gpg: bz2lib inflate problem: rc=-4'|[GNUPG:] BEGIN_DECRYPTION
+the words at the start of a line, in the name of a file that gpg can't open|no|gpg: can't open '/keys/x\ngpg: zlib inflate problem: y.gpg': Permission denied\ngpg: decrypt_message failed: Permission denied|[GNUPG:] FAILURE decrypt 33587201
+the words for the other compression in such a name|no|gpg: can't open '/keys/x\ngpg: Fatal: bz2lib inflate problem: rc=-4.gpg': Permission denied\ngpg: decrypt_message failed: Permission denied|[GNUPG:] FAILURE decrypt 33587201
+BADMDC inside another line of its account|no|gpg: something of its own went wrong|[GNUPG:] PLAINTEXT 62 0 [GNUPG:] BADMDC
+its words, with BEGIN_DECRYPTION inside another line of its account|no|gpg: Fatal: zlib inflate problem: invalid block type|[GNUPG:] PLAINTEXT 62 0 [GNUPG:] BEGIN_DECRYPTION
+EOF
 rm -f "$tmp/config/ttp/changed.gpg"
 # The same with a key saved as ttp saves them, which is "current".
 printf '%s\n' "$key" | "$real_gpg" --batch --pinentry-mode loopback --passphrase test-passphrase \

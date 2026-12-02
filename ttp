@@ -1507,16 +1507,30 @@ decrypt_once() {
     # changed file comes to one or the other unless gpg stops at
     # something else first.  The file failed its integrity check, which
     # gpg's account names; or what gpg decrypted can't be uncompressed,
-    # which GnuPG 2.4.9 puts in its account too, and every version
-    # says in these words ("bz2lib" for bzip2).  A mistyped passphrase
-    # is turned away before either, all but once in 65,536 times.
+    # which gpg says in a line of its own as it ends, with "Fatal: "
+    # before the words up to GnuPG 2.4.4 at least.  After the words
+    # come zlib's own for what is wrong with the data, or "rc=" and a
+    # number: for zlib 2, where the data asks for a dictionary, which
+    # gpg has none of, and for bzip2 -4 or -5.  gpg says the same where
+    # the library had no memory to work in, which is no fault of the
+    # file's: then the number is below zero for zlib, and another for
+    # bzip2 (-3).  (What GnuPG 2.4.9 adds to its account is the same
+    # for both, so that isn't gone by.)  Nor is it the file's fault
+    # where the words stand inside another line, or where gpg's account
+    # doesn't say that it began to decrypt.  A name can have the words:
+    # gpg says the name of a file that it can't open, and GnuPG 2.2 and
+    # older say a newline in it as it is, after which the words start a
+    # line.  A mistyped passphrase is turned away before either
+    # failure, all but once in 65,536 times.
     case "$said" in
         *"${nl}[GNUPG:] BADMDC$nl"*) return 3 ;;
-        *"${nl}[GNUPG:] ERROR zlib.inflate "*) return 3 ;;
-        *"${nl}[GNUPG:] ERROR bzip2.inflate "*) return 3 ;;
+        *"${nl}[GNUPG:] BEGIN_DECRYPTION$nl"*) ;;
+        *) return 2 ;;
     esac
-    case "$err" in
-        *": zlib inflate problem: "*|*": bz2lib inflate problem: "*) return 3 ;;
+    case "$nl${err//gpg: Fatal: /gpg: }" in
+        *"${nl}gpg: zlib inflate problem: rc=-"*) ;;
+        *"${nl}gpg: zlib inflate problem: "*) return 3 ;;
+        *"${nl}gpg: bz2lib inflate problem: rc=-"[45]*) return 3 ;;
     esac
     return 2
 }
