@@ -79,6 +79,16 @@ hex() {
 b32chars=ABCDEFGHIJKLMNOPQRSTUVWXYZ234567
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/ttp-test.XXXXXX") || exit 1
+# The tests put stand-ins of their own for gpg and other programs first
+# on PATH, from under this directory, and PATH ends a directory's name
+# at a colon.
+case $tmp in
+    *:*)
+        rmdir "$tmp"
+        echo "$0: the tests can't run under a directory with a colon in its path ($tmp): set TMPDIR to another" >&2
+        exit 1
+        ;;
+esac
 # A GnuPG home for the one test that needs gpg-agent, made when it runs:
 # an agent's socket needs a short path, which $tmp may not be.
 agenthome=
