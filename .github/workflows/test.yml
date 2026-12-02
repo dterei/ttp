@@ -54,6 +54,46 @@ jobs:
             apk add --no-cache gnupg oath-toolkit-oathtool python3 > /dev/null &&
             bash test/run-tests.sh'
 
+  gnupg-versions:
+    name: GnuPG ${{ matrix.gnupg }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # The jobs above run GnuPG 2.4 and 2.5.  These Ubuntu releases
+        # have older ones, with bash 4.3, 4.4, 5.0 and 5.1.
+        include:
+          - gnupg: '2.1.11'
+            image: ubuntu:16.04
+          - gnupg: '2.2.4'
+            image: ubuntu:18.04
+          - gnupg: '2.2.19'
+            image: ubuntu:20.04
+          - gnupg: '2.2.27'
+            image: ubuntu:22.04
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Run tests in ${{ matrix.image }}, which has GnuPG ${{ matrix.gnupg }}
+        run: |
+          # In 16.04, gpg is GnuPG 1 and gpg2 is the one to test, so it
+          # is given the name that ttp runs.  The job fails if an image
+          # comes to have another gpg than the one it is here for.
+          docker run --rm -v "$PWD:/src" -w /src ${{ matrix.image }} sh -c '
+            apt-get update > /dev/null &&
+            DEBIAN_FRONTEND=noninteractive apt-get install -y gnupg2 oathtool python3 zsh > /dev/null &&
+            case $(/usr/bin/gpg --version | sed -n 1p) in
+              "gpg (GnuPG) 1."*) ln -s /usr/bin/gpg2 /usr/local/bin/gpg ;;
+            esac &&
+            found=$(gpg --version | sed -n 1p) &&
+            if test "$found" != "gpg (GnuPG) ${{ matrix.gnupg }}"; then
+              echo "this image has $found, not GnuPG ${{ matrix.gnupg }}" >&2
+              exit 1
+            fi &&
+            bash test/run-tests.sh'
+
   shellcheck:
     runs-on: ubuntu-latest
     timeout-minutes: 5

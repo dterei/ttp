@@ -41,7 +41,9 @@ implemented in bash itself.
 
 `mkdir`, `mv`, `rm` and `date` come with every Linux distribution and
 macOS. gpg-agent, which comes with GnuPG, is used when gpg asks for
-your passphrase, and not at all with `ttp -n` (see below).
+your passphrase, and not at all with `ttp -n` (see below). With GnuPG
+2.1.11 and older, gpg can only ask for it if `gpg-agent.conf` has
+`allow-loopback-pinentry` in it; `ttp -n` needs no such setting.
 
 ### Optional dependencies
 
@@ -253,8 +255,9 @@ if python3 is, what `ttp` does on a real terminal, which
 They run `ttp` with whichever bash runs the test script, so
 `/bin/bash test/run-tests.sh` on macOS tests the system's bash 3.2.
 
-For every pull request, GitHub Actions runs the tests on Linux and macOS
-and with each bash release from 3.2 to 5.3, and runs
+For every pull request, GitHub Actions runs the tests on Linux and macOS,
+with each bash release from 3.2 to 5.3, and with the older GnuPG of four
+Ubuntu releases (2.1.11, 2.2.4, 2.2.19 and 2.2.27), and runs
 [ShellCheck](https://www.shellcheck.net/) on the scripts.
 
 ## Authors

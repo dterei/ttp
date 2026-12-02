@@ -4099,8 +4099,13 @@ if command -v python3 > /dev/null; then
     # and answers with it the next time, so that a wrong one typed after
     # the right one would never be asked for.  One that didn't open the
     # key is not kept: the right one is asked for after it.
+    #
+    # An agent before GnuPG 2.1.12 lets gpg ask for the passphrase
+    # itself only if it is set to allow that, as later ones are from
+    # the start: so this one is.
     agenthome=$(mktemp -d /tmp/ttp-agent.XXXXXX) || agenthome=
-    test -z "$agenthome" || echo allow-preset-passphrase > "$agenthome/gpg-agent.conf"
+    test -z "$agenthome" ||
+        printf '%s\n' allow-preset-passphrase allow-loopback-pinentry > "$agenthome/gpg-agent.conf"
     if test -n "$agenthome" && GNUPGHOME=$agenthome gpg-connect-agent /bye > /dev/null 2>&1; then
         # With no terminal at all, gpg can't ask.  It says so and
         # stops, and ttp with it.  (python3 starts ttp in a session of
@@ -4418,12 +4423,14 @@ if command -v oathtool > /dev/null; then
             1) digits=8 period=30 ;;
             2) digits=6 period=60 ;;
         esac
+        # An older oathtool (2.6.1, for one) takes the algorithm's name
+        # in small letters only.
         case $(( n % 4 )) in
-            0|1) algorithm=SHA1 ;;
-            2) algorithm=SHA256 ;;
-            3) algorithm=SHA512 ;;
+            0|1) algorithm=SHA1 mode=sha1 ;;
+            2) algorithm=SHA256 mode=sha256 ;;
+            3) algorithm=SHA512 mode=sha512 ;;
         esac
-        want=$(oathtool --totp="$algorithm" -b -d "$digits" -s "${period}s" -N "@$time" "$secret")
+        want=$(oathtool --totp="$mode" -b -d "$digits" -s "${period}s" -N "@$time" "$secret")
         got=$(echo "otpauth://totp/x?secret=$secret&digits=$digits&period=$period&algorithm=$algorithm" | totp "$time")
         check "oathtool: $secret, $algorithm, digits=$digits, period=$period, time=$time" "$want" "$got"
     done
