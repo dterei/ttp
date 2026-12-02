@@ -98,15 +98,16 @@ gpg. gpg-agent is then not used at all, so nothing can remember the
 passphrase, and it is asked for every time; and it works where
 gpg-agent can't be started. `ttp` also reads a passphrase a little
 differently from gpg's own prompt, which turns a tab into a space,
-drops control characters, and takes no passphrase longer than 255
-bytes (501 with GnuPG 2.1); with GnuPG 2.2 and older it also drops, in
-some locales, those of macOS among them, parts of many characters that
-aren't ASCII. If your passphrase has any of those in it, a key that
-`ttp` saved may open only with `-n`; `ttp` says so when it saves a key
-under a passphrase with a tab or a control character in it, or one
-longer than 255 bytes. The other modes (`-r`, `-R`, `-c` and `-C`)
-always ask as `-n` does, as they check the passphrase or use it more
-than once.
+drops control characters, takes a question mark alone for a request
+for help, and takes no passphrase longer than 255 bytes (501 with
+GnuPG 2.1); with GnuPG 2.2 and older it also drops, in some locales,
+those of macOS among them, parts of many characters that aren't ASCII.
+If your passphrase is one that gpg's prompt wouldn't take as you type
+it, a key that `ttp` saved may open only with `-n`; `ttp` says so when
+it saves a key under a passphrase with a tab or a control character in
+it, one longer than 255 bytes, or a question mark alone. The other
+modes (`-r`, `-R`, `-c` and `-C`) always ask as `-n` does, as they
+check the passphrase or use it more than once.
 `ttp`'s own prompt is on the terminal wherever its output and messages
 are sent, so it still shows with `ttp -n -x github 2> /dev/null`.
 
@@ -129,12 +130,15 @@ settings, keeping its passphrase, and only replaces the key file once
 the new one is written.
 
 If a key file has been damaged or changed since it was saved, `ttp` says
-that it couldn't decrypt it, and stops, rather than give a code. For the
-same reason it won't open a key file that has no integrity check, other
-than those old ones from gpg before 2.1; it says how gpg can still get
-the key out of one. Nor does it save one: if a setting in `gpg.conf`,
-such as `rfc2440`, has gpg leave the check out, `ttp` says so and keeps
-nothing.
+that it couldn't decrypt it, and stops, rather than give a code, even
+where `gpg.conf` has gpg go on with such a file (`ignore-mdc-error`).
+For the same reason it won't open a key file that has no integrity
+check, other than those old ones from gpg before 2.1; it says how gpg
+can still get the key out of one. Nor does it save one: if a setting in
+`gpg.conf`, such as `rfc2440`, has gpg leave the check out, `ttp` says
+so and keeps nothing. Damage near the start of a key file gpg can't
+tell from a wrong passphrase, so of such a file `ttp` says that your
+passphrase doesn't open it.
 
 Nor will `ttp` use a file that isn't made up as a key file is, of one
 message encrypted with a passphrase and nothing else. From other files

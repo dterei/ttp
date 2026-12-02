@@ -1403,7 +1403,11 @@ pass_note() {
 #   check.  gpg fails a file whose check fails, and one that has
 #   none; but a setting can have it go on all the same
 #   (ignore-mdc-error in gpg.conf), and gpg before 2.2.8 only warned
-#   of data with no check under some of its ciphers.
+#   of data with no check under some of its ciphers.  (Of a file in
+#   its newer form, gpg says that the check passed whenever it says
+#   that it decrypted the file, and that even of one whose check it
+#   then fails.  It prints nothing from such a file, and doesn't end
+#   well: this is looked at only when it has.)
 decrypt_once() {
     local said err rc nl=$'\n'
     {
