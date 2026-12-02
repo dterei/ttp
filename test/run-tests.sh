@@ -541,8 +541,9 @@ check "whole export: nothing said about parts" "" "$(export_parts=1 migration_ur
 # that bash answers with the status of the first child it ever had
 # with the same process ID, where those have come round again.)  The
 # second job is told by a file that it isn't needed any more, not by a
-# signal: with bash 5, a job that gets one before it has done anything
-# runs the EXIT trap of this script first, which takes $tmp away.
+# signal: with bash 5.1 and later, a job that gets one before it has
+# done anything runs the EXIT trap of this script first, which takes
+# $tmp away.
 limited() {
     local pid timer i
     rm -f "$tmp/limited-done"
@@ -874,7 +875,7 @@ if mkfifo "$tmp/deaf" 2> /dev/null; then
     check "pass_note: succeeds, with stderr a pipe that nothing reads" "0" \
         "$(exec 8<> "$tmp/deaf" 9> "$tmp/deaf" 8<&-; pass_note $'a\tb' 2>&9; echo $?)"
 else
-    echo "  (can't make a FIFO; skipping the test of a note that nothing reads)"
+    echo "  (can't make a FIFO; skipping the tests of a note that nothing reads)"
 fi
 # gpg's own prompt takes a question mark alone for a request for help,
 # and asks again: it never hands one on.
