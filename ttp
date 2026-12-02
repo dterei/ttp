@@ -37,6 +37,32 @@
 # export QR code on screen, or paste its otpauth-migration:// URI.
 
 
+# ttp is written for bash as it starts by default, and the environment
+# can have it start otherwise (SHELLOPTS, POSIXLY_CORRECT).  Some of
+# those settings would change what ttp does: ending it at the first
+# command that fails or the first variable that isn't set, as many here
+# do and are (errexit, nounset); calling a pipeline failed if any part
+# of it did (pipefail); not looking for files by pattern, so that no
+# key is found (noglob); taking "a=b" among a command's arguments for a
+# variable (keyword); and running each program as a job of its own, as
+# a shell that is typed at does and passes on with "export SHELLOPTS":
+# ttp then can't put the terminal back when gpg is interrupted at its
+# prompt (monitor).  One would put every variable, the passphrase among
+# them, in the environment of gpg and the other programs ttp runs
+# (allexport).  And in POSIX mode, which POSIXLY_CORRECT turns on too,
+# a bash before 5.1 can't read the rest of this file at all, for the
+# "<(" in it (posix); bash reads a script one command at a time, so
+# the mode is off before it gets there.  (As it turns the mode off,
+# bash takes POSIXLY_CORRECT out of the environment too, so the
+# programs that ttp runs don't see it either.)  monitor is turned off
+# only where it is on: a bash built without job control has no such
+# option, and given one that it doesn't know, "set" changes nothing at
+# all, and in POSIX mode ends the shell.
+set +a +e +f +k +u +o pipefail +o posix
+case $- in
+    *m*) set +m ;;
+esac
+
 # Note whether the terminal takes UTF-8, which the locale is the only
 # sign of, then work in bytes whatever the locale.  The locale's name
 # doesn't settle it: it can name a locale that isn't installed, in
@@ -62,8 +88,10 @@ LC_ALL=C
 
 # ttp's patterns are written for a shell that tells capitals from small
 # letters, which the environment (BASHOPTS) can turn off: "-c" would
-# then be taken for "-C".
-shopt -u nocasematch
+# then be taken for "-C".  It can also have bash call it an error when
+# a pattern matches no file, as "*.gpg" does until the first key is
+# saved.
+shopt -u nocasematch failglob
 
 # A local variable is exported when the environment has a variable of
 # the same name, and these hold passphrases, keys and codes, which must
@@ -1037,7 +1065,9 @@ packet_ends_file() {
 # nothing for a file in which gpg lists no packets.
 key_kind() {
     local packets line tag tags=' ' count=0 keyed='' legacy=1
-    packets=$("$gpgcmd" --batch --list-only --list-packets "$1" 2> /dev/null < /dev/null)
+    # --no-verbose: with "verbose" twice in gpg.conf, gpg writes the
+    # list among its messages, and nothing where it is read here.
+    packets=$("$gpgcmd" --batch --no-verbose --list-only --list-packets "$1" 2> /dev/null < /dev/null)
     # gpg heads each packet with a line that gives its number, the
     # "tag": 3 is a passphrase packet, and encrypted data is 9 with no
     # integrity check, and 18 or 20 with one.  (Not every gpg also names
@@ -1138,9 +1168,7 @@ need_key() {
     fi
 }
 
-# Exit with an error unless there is a terminal to ask on.  The test is
-# made with true, not ":": in POSIX mode a redirection that fails on a
-# special builtin such as ":" ends the shell there and then.
+# Exit with an error unless there is a terminal to ask on.
 need_tty() {
     if ! { true < "$ttydev"; } 2> /dev/null; then
         echo "$prog: there is no terminal to ask for the passphrase on" >&2
@@ -1237,15 +1265,28 @@ ask_new_pass() {
                     if printf '%s\n' "$secret" | totp 0 > /dev/null 2>&1; then
                         return 0
                     fi
-                    printf "%s: %s's key, your newest, isn't a valid key, so the passphrase can't be checked with it\n" \
-                        "$prog" "$f" >&2
+                    # While such a file is the newest, no key can be
+                    # added, so say what gets past it.
+                    printf "%s: %s's key, your newest, isn't a valid key, so the passphrase can't be checked with it; to add keys, move %s away\n" \
+                        "$prog" "$f" "$(printable "$newest")" >&2
                     exit 1
                     ;;
                 1)
                     printf "%s: that isn't your keys' passphrase: it doesn't open %s's key ('%s -R' can give all your keys one passphrase)\n" \
                         "$prog" "$f" "$prog" >&2
                     ;;
+                3)
+                    # gpg has said how: that the file was "manipulated",
+                    # or of a "problem" in uncompressing it.
+                    printf "%s: %s's key, your newest, is damaged, so the passphrase can't be checked with it; to add keys, move %s away\n" \
+                        "$prog" "$f" "$(printable "$newest")" >&2
+                    exit 1
+                    ;;
                 *)
+                    # gpg, or ttp, has said why by now.  Nothing is said
+                    # here of moving the file: of a file that ttp won't
+                    # use, that has been said, and otherwise the file
+                    # may be a good one, and gpg at fault.
                     printf "%s: couldn't decrypt %s's key, your newest, to check the passphrase\n" "$prog" "$f" >&2
                     exit 1
                     ;;
@@ -1288,10 +1329,50 @@ pass_forms() {
     fi
 }
 
+# Say so if $1, the passphrase that a key was just saved with, is one
+# that gpg's own prompt would not hand on as it was typed: that prompt
+# takes a tab for a space, drops other control characters, takes 255
+# bytes at most (501 with gpg 2.1), and takes a question mark alone for
+# a request for help.  Such a key opens only where ttp reads the
+# passphrase itself, which for a code and for -v is with -n.  $2 is the
+# key's name as it is shown, where -c or -r saved the one key.
+# (What that prompt makes of the bytes 0x80 to 0x9f depends on the gpg
+# and on the system, which can't be told from here: see pass_forms.)
+# The key is saved by now, so this never fails, even where nothing
+# can be written to stderr.  Where stderr is a pipe that nothing reads
+# any more, writing to it ends the shell that writes (SIGPIPE): so the
+# note is written in a subshell.  And the subshell takes no notice of
+# the signal: bash can be built to report a job that this signal ended,
+# as it reports those that others end, and would write that of the
+# subshell on the same pipe, which would end ttp all the same.
+pass_note() {
+    local why=
+    case "$1" in
+        *[[:cntrl:]]*)
+            why="has a tab or a control character in it, which gpg's own prompt wouldn't pass on as typed"
+            ;;
+        '?')
+            why="is a question mark alone, which gpg's own prompt takes for a request for help"
+            ;;
+        *)
+            test ${#1} -le 255 || why="is longer than gpg's own prompt takes (255 bytes, or 501 with GnuPG 2.1)"
+            ;;
+    esac
+    test -n "$why" || return 0
+    (
+        trap '' PIPE
+        printf "%s: this passphrase %s: for a code, or for -v, put -n first ('%s -n %s')\n" \
+            "$prog" "$why" "$prog" "${2:-service}" >&2
+    )
+    return 0
+}
+
 # Print the key in key file $1, of the kind in $kind, decrypted with
 # passphrase $2, using the gpg options in decrypt_opts.  (Its caller
 # sets both.)  Returns 1 if the passphrase is wrong,
-# and 2, after showing what gpg said, if gpg fails for any other reason.
+# and 2, after showing what gpg said, if gpg fails for any other reason:
+# or 3, if that reason is the file itself, which fails its integrity
+# check or can't be uncompressed.
 # printf is a builtin, so the passphrase never appears in a command
 # line.  gpg runs in the C locale so that its messages can be told apart.
 #
@@ -1320,7 +1401,16 @@ pass_forms() {
 #   with no check of the kind that gpg can be told to pass over, and
 #   under one of the four old ciphers.  A file of today's with such a
 #   check, read in the legacy file's place, would otherwise pass with
-#   its check failed.
+#   its check failed;
+# - for any other key, that what it decrypted passed its integrity
+#   check.  gpg fails a file whose check fails, and one that has
+#   none; but a setting can have it go on all the same
+#   (ignore-mdc-error in gpg.conf), and gpg before 2.2.8 only warned
+#   of data with no check under some of its ciphers.  (Of a file in
+#   its newer form, gpg says that the check passed whenever it says
+#   that it decrypted the file, and that even of one whose check it
+#   then fails.  It prints nothing from such a file, and doesn't end
+#   well: this is looked at only when it has.)
 decrypt_once() {
     local said err rc nl=$'\n'
     {
@@ -1357,15 +1447,26 @@ decrypt_once() {
             *"${nl}[GNUPG:] PLAINTEXT "*"${nl}[GNUPG:] PLAINTEXT "*) ;;
             *"${nl}[GNUPG:] PLAINTEXT "*"${nl}[GNUPG:] BEGIN_DECRYPTION$nl"*) ;;
             *"${nl}[GNUPG:] DECRYPTION_OKAY$nl"*)
-                test "$kind" = legacy || return 0
-                # Its first number is 0 where the data has no check
-                # of that kind, and its second is the cipher: 1 to 4
-                # are the old ones.  Newer versions of gpg write a
-                # third number after those.
-                case "$said" in
-                    *"${nl}[GNUPG:] DECRYPTION_INFO 0 "[1234]"$nl"*) return 0 ;;
-                    *"${nl}[GNUPG:] DECRYPTION_INFO 0 "[1234]" "*) return 0 ;;
-                esac
+                if test "$kind" = legacy; then
+                    # Its first number is 0 where the data has no
+                    # check of that kind, and its second is the
+                    # cipher: 1 to 4 are the old ones.  Newer versions
+                    # of gpg write a third number after those.
+                    case "$said" in
+                        *"${nl}[GNUPG:] DECRYPTION_INFO 0 "[1234]"$nl"*) return 0 ;;
+                        *"${nl}[GNUPG:] DECRYPTION_INFO 0 "[1234]" "*) return 0 ;;
+                    esac
+                else
+                    case "$said" in
+                        *"${nl}[GNUPG:] GOODMDC$nl"*) return 0 ;;
+                    esac
+                    # An unchecked file has no check to pass, which
+                    # decrypt_with says of it.
+                    test "$kind" != unchecked || return 2
+                    printf "%s: gpg didn't report that %s passed its integrity check, so %s won't use what it printed\n" \
+                        "$prog" "$(printable "$1")" "$prog" >&2
+                    return 2
+                fi
                 ;;
         esac
         printf "%s: gpg didn't report that it decrypted %s with a passphrase, so %s won't use what it printed; if the file was being changed just now, try again, and if this happens every time, the gpg that %s runs isn't reporting what it does (--status-fd), as GnuPG does\n" \
@@ -1390,11 +1491,49 @@ decrypt_once() {
         *"encrypted session key failed"*) return 1 ;;
     esac
     test -z "$err" || printf '%s\n' "$err" >&2
+    # The first is what gpg says where gpg-agent doesn't let it ask for
+    # the passphrase itself: no agent before GnuPG 2.1.12 does unless it
+    # is set to.  (An agent that gpg reaches through the socket that is
+    # for use from another machine refuses too, as "Forbidden", whatever
+    # it is set to: that gets the second message.)
     case "$err" in
+        *"setting pinentry mode 'loopback' failed: Not supported"*)
+            printf "%s: gpg-agent isn't set to let gpg ask for the passphrase itself (allow-loopback-pinentry in gpg-agent.conf, which GnuPG before 2.1.12 needs for it); with -n first, %s asks for it itself\n" \
+                "$prog" "$prog" >&2
+            ;;
         *"problem with the agent"*)
             printf "%s: gpg asks for the passphrase through gpg-agent; with -n first, %s asks for it itself\n" \
                 "$prog" "$prog" >&2
             ;;
+    esac
+    # Two failures are the file's own, and not gpg's, and a damaged or
+    # changed file comes to one or the other unless gpg stops at
+    # something else first.  The file failed its integrity check, which
+    # gpg's account names; or what gpg decrypted can't be uncompressed,
+    # which gpg says in a line of its own as it ends, with "Fatal: "
+    # before the words up to GnuPG 2.4.4 at least.  After the words
+    # come zlib's own for what is wrong with the data, or "rc=" and a
+    # number: for zlib 2, where the data asks for a dictionary, which
+    # gpg has none of, and for bzip2 -4 or -5.  gpg says the same where
+    # the library had no memory to work in, which is no fault of the
+    # file's: then the number is below zero for zlib, and another for
+    # bzip2 (-3).  (What GnuPG 2.4.9 adds to its account is the same
+    # for both, so that isn't gone by.)  Nor is it the file's fault
+    # where the words stand inside another line, or where gpg's account
+    # doesn't say that it began to decrypt.  A name can have the words:
+    # gpg says the name of a file that it can't open, and GnuPG 2.2 and
+    # older say a newline in it as it is, after which the words start a
+    # line.  A mistyped passphrase is turned away before either
+    # failure, all but once in 65,536 times.
+    case "$said" in
+        *"${nl}[GNUPG:] BADMDC$nl"*) return 3 ;;
+        *"${nl}[GNUPG:] BEGIN_DECRYPTION$nl"*) ;;
+        *) return 2 ;;
+    esac
+    case "$nl${err//gpg: Fatal: /gpg: }" in
+        *"${nl}gpg: zlib inflate problem: rc=-"*) ;;
+        *"${nl}gpg: zlib inflate problem: "*) return 3 ;;
+        *"${nl}gpg: bz2lib inflate problem: rc=-"[45]*) return 3 ;;
     esac
     return 2
 }
@@ -1621,6 +1760,7 @@ reencrypt_all() {
         true
     } 3< "$ttydev" || exit 1
     echo "Re-encrypted $count of ${#files[@]} keys."
+    test "$count" -eq 0 || pass_note "$newpass"
     if test -n "$skipped"; then
         printf '%s: these keys were left as they were: %s\n' "$prog" "$skipped" >&2
         exit 1
@@ -1767,6 +1907,7 @@ import_all() {
     done
     if test -n "$imported"; then
         printf 'Imported %s.\n' "$(printable "$imported")"
+        pass_note "$pass"
     fi
     if test -n "$failed"; then
         printf "%s: couldn't import: %s\n" "$prog" "$(printable "$failed")" >&2
@@ -1927,7 +2068,6 @@ main() {
     # tests.  So ttp has it ignored outright, which the programs it
     # runs inherit: while ttp runs, Control-\ does no more than the
     # terminal does with it, which is to drop the line typed so far.
-    # (Catching the signal instead would end a read in POSIX mode.)
     trap '' QUIT
 
     # macOS has its own clipboard, and X11 programs there can't show a
@@ -2066,6 +2206,7 @@ main() {
                 ask_new_pass
             } 3< "$ttydev" || exit 1
             encrypt_to "$keydir/$target.gpg" "$pass" < <(printf '%s\n' "$key") || exit 1
+            pass_note "$pass" "$shown"
             ;;
         -r|-xr)
             # The key keeps its passphrase; -R changes passphrases.
@@ -2085,6 +2226,7 @@ main() {
             printf '%s\n' "$secret" | totp 0 > /dev/null || exit 1
             encrypt_to "$keydir/$target.gpg" "$pass" < <(printf '%s\n' "$secret") || exit 1
             printf "Re-encrypted %s's key.\n" "$shown"
+            pass_note "$pass" "$shown"
             ;;
         -R|-xR)
             reencrypt_all

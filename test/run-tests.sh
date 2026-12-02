@@ -79,15 +79,30 @@ hex() {
 b32chars=ABCDEFGHIJKLMNOPQRSTUVWXYZ234567
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/ttp-test.XXXXXX") || exit 1
+# The tests put stand-ins of their own for gpg and other programs first
+# on PATH, from under this directory, and PATH ends a directory's name
+# at a colon.
+case $tmp in
+    *:*)
+        rmdir "$tmp"
+        echo "$0: the tests can't run under a directory with a colon in its path ($tmp): set TMPDIR to another" >&2
+        exit 1
+        ;;
+esac
 # A GnuPG home for the one test that needs gpg-agent, made when it runs:
 # an agent's socket needs a short path, which $tmp may not be.
 agenthome=
+# And one for an agent that doesn't let gpg ask for the passphrase.
+loophome=
 cleanup() {
+    local home
     GNUPGHOME=$tmp/gnupg gpgconf --kill gpg-agent > /dev/null 2>&1
-    if test -n "$agenthome"; then
-        GNUPGHOME=$agenthome gpgconf --kill gpg-agent > /dev/null 2>&1
-        rm -rf "$agenthome"
-    fi
+    for home in "$agenthome" "$loophome"; do
+        if test -n "$home"; then
+            GNUPGHOME=$home gpgconf --kill gpg-agent > /dev/null 2>&1
+            rm -rf "$home"
+        fi
+    done
     rm -rf "$tmp"
 }
 trap cleanup EXIT
@@ -519,18 +534,33 @@ check "whole export: nothing said about parts" "" "$(export_parts=1 migration_ur
 # for ever, so these run with a time limit that keeps a return of that
 # from hanging the tests.
 # limited COMMAND...: run COMMAND, setting $out and $rc, for at most 20
-# seconds.
+# seconds.  The time is kept by a second job, so that this shell can
+# wait for COMMAND from the start.  (To look every so often whether it
+# had ended, and ask "wait" for its status afterwards, went wrong with
+# bash before 4.3: once another command has finished after a job did,
+# that bash answers with the status of the first child it ever had
+# with the same process ID, where those have come round again.)  The
+# second job is told by a file that it isn't needed any more, not by a
+# signal: with bash 5.1 and later, a job that gets one before it has
+# done anything runs the EXIT trap of this script first, which takes
+# $tmp away.
 limited() {
-    local pid i
+    local pid timer i
+    rm -f "$tmp/limited-done"
     "$@" > "$tmp/limited" 2>&1 &
     pid=$!
-    for ((i = 0; i < 200; i++)); do
-        kill -0 "$pid" 2> /dev/null || break
-        sleep 0.1 2> /dev/null || sleep 1
-    done
-    kill "$pid" 2> /dev/null
+    (
+        for ((i = 0; i < 200; i++)); do
+            sleep 0.1 2> /dev/null || sleep 1
+            test -e "$tmp/limited-done" && exit
+        done
+        kill "$pid"
+    ) > /dev/null 2>&1 &
+    timer=$!
     wait "$pid" 2> /dev/null
     rc=$?
+    : > "$tmp/limited-done"
+    wait "$timer" 2> /dev/null
     out=$(cat "$tmp/limited")
 }
 for bad in \
@@ -817,6 +847,61 @@ check "pass_forms: older gpg dropped bytes 0x80 to 0x9f on some systems" \
 check "pass_forms: all three" $'\t\303\200|\040\303\200|\040\303' "$(forms_of $'\t\303\200')"
 check "pass_forms: never an empty form" $'\033' "$(forms_of $'\033')"
 
+# A key that ttp saves under a passphrase of the first kind opens only
+# where ttp reads the passphrase, and so does one under a passphrase too
+# long for gpg's prompt: pass_note says so of a passphrase.  It can't
+# tell what gpg's prompt makes of the bytes that some older gpg drops.
+tabbed_note="has a tab or a control character in it, which gpg's own prompt wouldn't pass on as typed"
+long_note="is longer than gpg's own prompt takes (255 bytes, or 501 with GnuPG 2.1)"
+check "pass_note: nothing to say of a plain passphrase" "" "$(pass_note "correct horse" 2>&1)"
+check "pass_note: a tab, and no name given" \
+    "$prog: this passphrase $tabbed_note: for a code, or for -v, put -n first ('$prog -n service')" \
+    "$(pass_note $'a\tb' 2>&1)"
+check "pass_note: the key's name, when there is one" \
+    "$prog: this passphrase $tabbed_note: for a code, or for -v, put -n first ('$prog -n my bank')" \
+    "$(pass_note $'a\tb' "my bank" 2>&1)"
+check "pass_note: is said on stderr" "" "$(pass_note $'a\tb' 2> /dev/null)"
+# The key is saved by then: the note is no failure, nor is it one where
+# nothing can be written to stderr.
+check "pass_note: succeeds, with stderr closed too" "0 0" \
+    "$(pass_note $'a\tb' 2> /dev/null; echo $?) $( (pass_note $'a\tb' 2>&-; echo $?) 2> /dev/null)"
+# Nor is it one where stderr is a pipe that nothing reads any more,
+# though writing to such a pipe ends the shell that writes.  (The FIFO
+# is opened for reading as well, so that it can be opened for writing;
+# after that nothing reads it.  If the tests were started with SIGPIPE
+# ignored, this says nothing: then no write ends a shell.)
+if mkfifo "$tmp/deaf" 2> /dev/null; then
+    # shellcheck disable=SC2094
+    check "pass_note: succeeds, with stderr a pipe that nothing reads" "0" \
+        "$(exec 8<> "$tmp/deaf" 9> "$tmp/deaf" 8<&-; pass_note $'a\tb' 2>&9; echo $?)"
+else
+    echo "  (can't make a FIFO; skipping the tests of a note that nothing reads)"
+fi
+# gpg's own prompt takes a question mark alone for a request for help,
+# and asks again: it never hands one on.
+check "pass_note: a question mark alone" \
+    "$prog: this passphrase is a question mark alone, which gpg's own prompt takes for a request for help: for a code, or for -v, put -n first ('$prog -n service')" \
+    "$(pass_note '?' 2>&1)"
+check "pass_note: nothing to say of two question marks, of one among other characters, or of another character alone" "" \
+    "$(pass_note '??' 2>&1; pass_note 'a?' 2>&1; pass_note '?b' 2>&1; pass_note 'x' 2>&1)"
+for char in $'\001' $'\033' $'\037' $'\177'; do
+    string_bytes "$char"
+    check_contains "pass_note: control character ${bytes[0]}" "this passphrase $tabbed_note" \
+        "$(pass_note "a${char}b" 2>&1)"
+done
+for char in ' ' '~' $'\200' $'\237' $'\240' $'\377' $'\303\237'; do
+    string_bytes "$char"
+    check "pass_note: nothing to say of byte ${bytes[*]}" "" "$(pass_note "a${char}b" 2>&1)"
+done
+long=$(printf '%0255d' 0)
+check "pass_note: nothing to say of 255 bytes" "" "$(pass_note "$long" 2>&1)"
+check "pass_note: 256 bytes" \
+    "$prog: this passphrase $long_note: for a code, or for -v, put -n first ('$prog -n service')" \
+    "$(pass_note "0$long" 2>&1)"
+check "pass_note: 256 bytes with a tab among them: one thing is said" \
+    "$prog: this passphrase $tabbed_note: for a code, or for -v, put -n first ('$prog -n service')" \
+    "$(pass_note $'\t'"$long" 2>&1)"
+
 ########################################################################
 # Command-line tests: run ttp as a program, with a file standing in for
 # the terminal it reads passphrases from.
@@ -1088,19 +1173,21 @@ rm -f "$tmp/config/ttp/legacy.gpg"
 # changed bit in the file changes one bit of the key: a Y to an X.
 printf '%s\n' "$key" | "$real_gpg" --batch --pinentry-mode loopback --passphrase test-passphrase \
     -q --rfc4880 --cipher-algo AES256 --compress-algo none -c -o "$tmp/whole.gpg"
-size=$(wc -c < "$tmp/whole.gpg" | tr -d ' ')
-at=$((size - 30))
-# Read the byte with bash, as not every od takes the same options.  A
-# null byte reads as nothing.
-IFS= read -r -d '' -n 1 char < <(dd if="$tmp/whole.gpg" bs=1 skip="$at" count=1 2> /dev/null)
-string_bytes "$char"
-byte=${bytes[0]:-0}
-{
-    dd if="$tmp/whole.gpg" bs=1 count="$at" 2> /dev/null
+# flipped FILE AT MASK: print FILE with the bits of MASK changed in the
+# byte at offset AT.  The byte is read with bash, as not every od takes
+# the same options.  A null byte reads as nothing.
+flipped() {
+    local char byte
+    IFS= read -r -d '' -n 1 char < <(dd if="$1" bs=1 skip="$2" count=1 2> /dev/null)
+    string_bytes "$char"
+    byte=${bytes[0]:-0}
+    dd if="$1" bs=1 count="$2" 2> /dev/null
     # shellcheck disable=SC2059
-    printf "\\$(printf '%03o' $((byte ^ 1)))"
-    dd if="$tmp/whole.gpg" bs=1 skip=$((at + 1)) 2> /dev/null
-} > "$tmp/config/ttp/changed.gpg"
+    printf "\\$(printf '%03o' $((byte ^ $3)))"
+    dd if="$1" bs=1 skip=$(($2 + 1)) 2> /dev/null
+}
+size=$(wc -c < "$tmp/whole.gpg" | tr -d ' ')
+flipped "$tmp/whole.gpg" $((size - 30)) 1 > "$tmp/config/ttp/changed.gpg"
 check "changed key file: gpg still prints a key, a changed one" "${key:0:25}X${key:26}" \
     "$("$real_gpg" --batch --pinentry-mode loopback --passphrase test-passphrase -q \
         -d "$tmp/config/ttp/changed.gpg" 2> /dev/null)"
@@ -1122,22 +1209,153 @@ runt 'test-passphrase\n' -xr changed
 check "changed key file: -xr: exit status" 1 "$rc"
 check "changed key file: -xr: file left alone" same \
     "$(cmp -s "$tmp/changed.backup" "$tmp/config/ttp/changed.gpg" && echo same || echo changed)"
+# While such a file is the newest, no key can be added, as a new key's
+# passphrase is checked with the newest key.  gpg's account of what it
+# did says that it was the file's integrity check that failed, so ttp
+# can say what gets past that: and it does, as with the file moved away
+# the key is saved.  (The file's name has a control character in it,
+# which is not shown.)
+mkdir -p "$tmp/dmg"
+cp "$tmp/whole.gpg" "$tmp/dmg/good.gpg"
+touch -t 200001010000 "$tmp/dmg/good.gpg"
+cp "$tmp/config/ttp/changed.gpg" "$tmp/dmg/"$'chan\033[2Jged.gpg'
+printf 'test-passphrase\n' > "$tmp/answers"
+out=$(keydir=$tmp/dmg ttydev=$tmp/answers main -xc after 2>&1 <<< "$key")
+check "changed key file, the newest: -xc: exit status" 1 "$?"
+check_contains "changed key file, the newest: -xc: gpg's reason" "encrypted message has been manipulated" "$out"
+check "changed key file, the newest: -xc: what it is, and what to do about it" \
+    "$prog: chan?[2Jged's key, your newest, is damaged, so the passphrase can't be checked with it; to add keys, move $tmp/dmg/chan?[2Jged.gpg away" \
+    "$(printf '%s\n' "$out" | tail -n 1)"
+check "changed key file, the newest: -xc: no key saved, and no control character shown" "no 0" \
+    "$(test -e "$tmp/dmg/after.gpg" && echo yes || echo no) $(printf '%s\n' "$out" | grep -c $'\033')"
+mv "$tmp/dmg/"$'chan\033[2Jged.gpg' "$tmp/changed.moved"
+out=$(keydir=$tmp/dmg ttydev=$tmp/answers main -xc after 2>&1 <<< "$key")
+check "changed key file moved away: -xc saves the key" "0 yes" \
+    "$? $(test -f "$tmp/dmg/after.gpg" && echo yes || echo no)"
+# When gpg fails for another reason, the newest key file may be a good
+# one: nothing is said of moving it.  This gpg fails to decrypt, with a
+# reason of its own and no account of an integrity check.
+rm -f "$tmp/dmg/after.gpg"
+mkdir -p "$tmp/brokenbin"
+cat > "$tmp/brokenbin/gpg" <<EOF
+#!/bin/sh
+case " \$* " in
+    *" -d "*)
+        cat > /dev/null
+        echo "gpg: something of its own went wrong" >&2
+        exit 2
+        ;;
+esac
+exec "$real_gpg" "\$@"
+EOF
+chmod +x "$tmp/brokenbin/gpg"
+out=$(keydir=$tmp/dmg ttydev=$tmp/answers gpgcmd=$tmp/brokenbin/gpg main -xc after 2>&1 <<< "$key")
+check "-xc when gpg can't decrypt the newest key file for a reason of its own: exit status" 1 "$?"
+check "-xc when gpg can't decrypt the newest key file for a reason of its own: gpg's words, and no advice to move the file" \
+    "gpg: something of its own went wrong"$'\n'"$prog: couldn't decrypt good's key, your newest, to check the passphrase" \
+    "$(printf '%s\n' "$out" | tail -n 2)"
+check "-xc when gpg can't decrypt the newest key file for a reason of its own: no key saved" no \
+    "$(test -e "$tmp/dmg/after.gpg" && echo yes || echo no)"
+# Damage shows in a second way in a key file as ttp saves it, which is
+# compressed: what gpg decrypts may not uncompress, and gpg stops there,
+# before it gets to the integrity check.  That is the file's fault as
+# well.  The bit changed here is in the first byte of the compressed
+# data, 20 bytes into what is encrypted, which starts 18 bytes into the
+# file: it makes the first compressed block one of a kind that there
+# isn't.
+printf '%s\n' "$key" | "$real_gpg" --batch --pinentry-mode loopback --passphrase test-passphrase \
+    -q --rfc4880 --cipher-algo AES256 --compress-algo zip -c -o "$tmp/packed.gpg"
+mkdir -p "$tmp/zdmg"
+cp "$tmp/whole.gpg" "$tmp/zdmg/good.gpg"
+touch -t 200001010000 "$tmp/zdmg/good.gpg"
+flipped "$tmp/packed.gpg" 38 4 > "$tmp/zdmg/squashed.gpg"
+printf 'test-passphrase\n' > "$tmp/answers"
+out=$(keydir=$tmp/zdmg ttydev=$tmp/answers main -xc after 2>&1 <<< "$key")
+check "key file that can't be uncompressed, the newest: -xc: exit status" 1 "$?"
+check_contains "key file that can't be uncompressed, the newest: -xc: gpg's reason" "zlib inflate problem" "$out"
+check "key file that can't be uncompressed, the newest: -xc: what it is, and what to do about it" \
+    "$prog: squashed's key, your newest, is damaged, so the passphrase can't be checked with it; to add keys, move $tmp/zdmg/squashed.gpg away" \
+    "$(printf '%s\n' "$out" | tail -n 1)"
+check "key file that can't be uncompressed, the newest: -xc: no key saved" no \
+    "$(test -e "$tmp/zdmg/after.gpg" && echo yes || echo no)"
+out=$(noagent='' keydir=$tmp/zdmg ttydev=$tmp/answers main -n -x squashed 2>&1)
+check "key file that can't be uncompressed: -n -x: the key couldn't be decrypted, and no code" \
+    "1 $prog: couldn't decrypt squashed's key no" \
+    "$? $(printf '%s\n' "$out" | tail -n 1) $(printf '%s\n' "$out" | grep -q '^[0-9]\{6\}$' && echo yes || echo no)"
+# Every gpg says the same of the other way of compressing (bzip2), with
+# a number for what is wrong with the data, and by its source GnuPG
+# 2.4.9 says both without the "Fatal" and adds a line to its account.
+# This stand-in fails as gpg does, having said what is in $tmp/gpg-says,
+# and in its account what is in $tmp/gpg-said.  Below, each line has
+# what gpg fails with, whether that is the file's fault, what gpg says
+# and what it puts in its account (each in one line, or in more).  The
+# fault is the file's, too, where its data asks for a dictionary, which
+# gpg has none of: of that gpg says a number after the words.  It is not
+# the file's where gpg had no memory to uncompress with, which it says
+# in the same words with the number for that after them (and with the
+# same line in its account), or in words much like them where it could
+# not so much as start.  Nor where the words stand inside another line
+# of gpg's, as the name of what was encrypted can, which gpg says when
+# it is set to say more; nor where gpg didn't begin to decrypt, as with
+# a file that it can't open, whose name it says: GnuPG 2.2 and older
+# say a newline in the name of such a file as it is, so that the words
+# can start a line.  And a line of the account counts only by itself,
+# to be safe: one ends with a name that whoever made the file chose,
+# though gpg writes a space or a newline in it as "%20" or "%0A".
+mkdir -p "$tmp/dmgbin"
+cat > "$tmp/dmgbin/gpg" <<EOF
+#!/bin/sh
+case " \$* " in
+    *" -d "*)
+        cat > /dev/null
+        cat "$tmp/gpg-said" >&6
+        cat "$tmp/gpg-says" >&2
+        exit 2
+        ;;
+esac
+exec "$real_gpg" "\$@"
+EOF
+chmod +x "$tmp/dmgbin/gpg"
+while IFS='|' read -r what fault says said; do
+    printf '%b\n' "$says" > "$tmp/gpg-says"
+    if [ -n "$said" ]; then printf '%b\n' "$said"; fi > "$tmp/gpg-said"
+    case $fault in
+        yes) set -- "$prog: good's key, your newest, is damaged, so the passphrase can't be checked with it; to add keys, move $tmp/dmg/good.gpg away" ;;
+        *) set -- "$prog: couldn't decrypt good's key, your newest, to check the passphrase" ;;
+    esac
+    out=$(keydir=$tmp/dmg ttydev=$tmp/answers gpgcmd=$tmp/dmgbin/gpg main -xc after 2>&1 <<< "$key")
+    check "-xc when gpg fails with $what: exit status, and whether the file is called damaged" "1 $1" \
+        "$? $(printf '%s\n' "$out" | tail -n 1)"
+done <<'EOF'
+gpg's words for data that can't be uncompressed|yes|gpg: Fatal: zlib inflate problem: invalid block type|[GNUPG:] BEGIN_DECRYPTION
+the same as GnuPG 2.4.9 has it|yes|gpg: AES256.CFB encrypted data\ngpg: zlib inflate problem: invalid stored block lengths|[GNUPG:] BEGIN_DECRYPTION\n[GNUPG:] ERROR zlib.inflate 33554521
+its words, with more said after them|yes|gpg: zlib inflate problem: invalid block type\ngpg: secmem usage: 64/65536 bytes in 2 blocks|[GNUPG:] BEGIN_DECRYPTION\n[GNUPG:] ERROR zlib.inflate 33554521
+its number for data that asks for a dictionary|yes|gpg: Fatal: zlib inflate problem: rc=2|[GNUPG:] BEGIN_DECRYPTION
+its words after a name that has "gpg: Fatal: " in it|yes|gpg: original file name='gpg: Fatal: '\ngpg: Fatal: zlib inflate problem: invalid block type|[GNUPG:] BEGIN_DECRYPTION
+its words for the other compression|yes|gpg: Fatal: bz2lib inflate problem: rc=-4|[GNUPG:] BEGIN_DECRYPTION
+its other number for the other compression|yes|gpg: Fatal: bz2lib inflate problem: rc=-5|[GNUPG:] BEGIN_DECRYPTION
+the same for the other compression as GnuPG 2.4.9 has it|yes|gpg: AES256.CFB encrypted data\ngpg: bz2lib inflate problem: rc=-4|[GNUPG:] BEGIN_DECRYPTION\n[GNUPG:] ERROR bzip2.inflate 33554521
+its number for the other compression, with more said after it|yes|gpg: bz2lib inflate problem: rc=-5\ngpg: secmem usage: 64/65536 bytes in 2 blocks|[GNUPG:] BEGIN_DECRYPTION\n[GNUPG:] ERROR bzip2.inflate 33554521
+its account of a failed integrity check|yes|gpg: something of its own went wrong|[GNUPG:] BADMDC
+no memory to uncompress with|no|gpg: Fatal: zlib inflate problem: rc=-4|[GNUPG:] BEGIN_DECRYPTION
+no memory to uncompress with, as GnuPG 2.4.9 has it|no|gpg: AES256.CFB encrypted data\ngpg: zlib inflate problem: rc=-4|[GNUPG:] BEGIN_DECRYPTION\n[GNUPG:] ERROR zlib.inflate 33554521
+no memory for the other compression|no|gpg: Fatal: bz2lib inflate problem: rc=-3|[GNUPG:] BEGIN_DECRYPTION
+no memory for the other compression, as GnuPG 2.4.9 has it|no|gpg: bz2lib inflate problem: rc=-3|[GNUPG:] BEGIN_DECRYPTION\n[GNUPG:] ERROR bzip2.inflate 33554521
+no memory to start uncompressing with|no|gpg: Fatal: zlib problem: out of core|[GNUPG:] BEGIN_DECRYPTION
+the words inside the name of what was encrypted|no|gpg: original file name='gpg: Fatal: zlib inflate problem: x'|[GNUPG:] BEGIN_DECRYPTION
+the words for the other compression inside such a name|no|gpg: original file name='gpg: bz2lib inflate problem: rc=-4'|[GNUPG:] BEGIN_DECRYPTION
+the words at the start of a line, in the name of a file that gpg can't open|no|gpg: can't open '/keys/x\ngpg: zlib inflate problem: y.gpg': Permission denied\ngpg: decrypt_message failed: Permission denied|[GNUPG:] FAILURE decrypt 33587201
+the words for the other compression in such a name|no|gpg: can't open '/keys/x\ngpg: Fatal: bz2lib inflate problem: rc=-4.gpg': Permission denied\ngpg: decrypt_message failed: Permission denied|[GNUPG:] FAILURE decrypt 33587201
+BADMDC inside another line of its account|no|gpg: something of its own went wrong|[GNUPG:] PLAINTEXT 62 0 [GNUPG:] BADMDC
+its words, with BEGIN_DECRYPTION inside another line of its account|no|gpg: Fatal: zlib inflate problem: invalid block type|[GNUPG:] PLAINTEXT 62 0 [GNUPG:] BEGIN_DECRYPTION
+EOF
 rm -f "$tmp/config/ttp/changed.gpg"
 # The same with a key saved as ttp saves them, which is "current".
 printf '%s\n' "$key" | "$real_gpg" --batch --pinentry-mode loopback --passphrase test-passphrase \
     -q --rfc4880 --cipher-algo AES256 --s2k-cipher-algo AES256 --s2k-digest-algo SHA512 --s2k-mode 3 \
     --s2k-count 65011712 --compress-algo none -c -o "$tmp/strong.gpg"
 size=$(wc -c < "$tmp/strong.gpg" | tr -d ' ')
-at=$((size - 30))
-IFS= read -r -d '' -n 1 char < <(dd if="$tmp/strong.gpg" bs=1 skip="$at" count=1 2> /dev/null)
-string_bytes "$char"
-byte=${bytes[0]:-0}
-{
-    dd if="$tmp/strong.gpg" bs=1 count="$at" 2> /dev/null
-    # shellcheck disable=SC2059
-    printf "\\$(printf '%03o' $((byte ^ 1)))"
-    dd if="$tmp/strong.gpg" bs=1 skip=$((at + 1)) 2> /dev/null
-} > "$tmp/config/ttp/changed.gpg"
+flipped "$tmp/strong.gpg" $((size - 30)) 1 > "$tmp/config/ttp/changed.gpg"
 check_kind "changed key file saved with ttp's settings: kind" current "$tmp/config/ttp/changed.gpg"
 run -x changed
 check "changed key file saved with ttp's settings: -x: exit status" 1 "$rc"
@@ -1165,6 +1383,27 @@ esac
 # -r and -R can't upgrade it, so -l doesn't say to.
 "$BASH" "$ttp" -l > /dev/null 2> "$tmp/stderr"
 check "AES file with no integrity check: -l doesn't say to upgrade it" "" "$(cat "$tmp/stderr")"
+# gpg before 2.2.8 refused such a file only under some ciphers.  Under
+# one with blocks of 64 bits, as the four old ones have, or under
+# Twofish, it warned, printed what it decrypted and ended well.  This
+# file names Twofish, and holds the RFC key under the test passphrase:
+# gpg 2.1.11 saved it, told to leave the integrity check out.  ttp uses
+# what gpg prints only if gpg reports that the check passed, so with
+# any gpg it gives no code from this file, and says of it what it says
+# of the other.
+printf '\214\015\004\012\003\002\074\017\003\376\333\120\002\041\140\311\073\255\117\376\047\043\104\042\172\272\222\111\113\316\227\143\336\031\276\332\244\371\276\061\355\324\211\032\145\003\113\174\347\355\147\101\377\244\272\340\073\141\232\337\063\353\174\057\047\275\077\270\134\123\062\110\033\227\314\177' \
+    > "$tmp/config/ttp/twofish.gpg"
+check_kind "Twofish file with no integrity check: not a legacy key" unchecked "$tmp/config/ttp/twofish.gpg"
+run -x twofish
+check "Twofish file with no integrity check: exit status" 1 "$rc"
+check_contains "Twofish file with no integrity check: says why" \
+    "ttp: $tmp/config/ttp/twofish.gpg has no integrity check, so ttp won't use it" "$out"
+check "Twofish file with no integrity check: says that, that the key couldn't be decrypted, and no more of its own" \
+    "2 ttp: couldn't decrypt twofish's key" "$(printf '%s\n' "$out" | grep -c '^ttp: ') $(printf '%s\n' "$out" | tail -n 1)"
+case "${out//"$tmp"/}" in
+    *[0-9][0-9][0-9][0-9][0-9][0-9]*) fail "Twofish file with no integrity check: printed a code" "$out" ;;
+esac
+rm -f "$tmp/config/ttp/twofish.gpg"
 # A file with no integrity check is a legacy key whichever of the four
 # old ciphers its passphrase packet names, and with no other: not a
 # newer cipher, and not a number next to the old ones that stands for
@@ -1445,8 +1684,9 @@ for name in plain bare short; do
     printf '%s\n' any-passphrase any-passphrase any-passphrase > "$tmp/answers"
     out=$(keydir=$tmp/foreign ttydev=$tmp/answers gpgcmd=$tmp/gpgplainbin/gpg main -xc new 2>&1 <<< "$key")
     check "-xc when the newest key file is foreign ($name): exit status" 1 "$?"
-    check_contains "-xc when the newest key file is foreign ($name): message" \
-        "couldn't decrypt planted's key, your newest, to check the passphrase" "$out"
+    check "-xc when the newest key file is foreign ($name): message" \
+        "$prog: couldn't decrypt planted's key, your newest, to check the passphrase" \
+        "$(printf '%s\n' "$out" | tail -n 1)"
     check_contains "-xc when the newest key file is foreign ($name): says that it is no key file" \
         "$prog: $tmp/foreign/planted.gpg isn't a key file as $prog or 'gpg -c' saves one, so $prog won't use it" "$out"
     check "-xc when the newest key file is foreign ($name): no key saved" no \
@@ -1467,27 +1707,34 @@ for name in note nothing; do
     out=$(keydir=$tmp/foreign ttydev=$tmp/answers main -xc new 2>&1 <<< "$key")
     check "-xc when the newest key file holds no key ($name): exit status" 1 "$?"
     check_contains "-xc when the newest key file holds no key ($name): message" \
-        "planted's key, your newest, isn't a valid key, so the passphrase can't be checked with it" "$out"
+        "$prog: planted's key, your newest, isn't a valid key, so the passphrase can't be checked with it; to add keys, move $tmp/foreign/planted.gpg away" "$out"
     check "-xc when the newest key file holds no key ($name): asks once, and says nothing else" "1 1" \
         "$(printf '%s\n' "$out" | grep -c 'Passphrase: ') $(printf '%s\n' "$out" | grep -c "$prog: ")"
     check "-xc when the newest key file holds no key ($name): no key saved" no \
         "$(test -e "$tmp/foreign/new.gpg" && echo yes || echo no)"
-    rm -f "$tmp/foreign/new.gpg" "$tmp/foreign/planted.gpg"
+    # What the message says to do gets past it: the passphrase is then
+    # checked with the key that is the newest now.
+    mv "$tmp/foreign/planted.gpg" "$tmp/planted.moved"
+    out=$(keydir=$tmp/foreign ttydev=$tmp/answers main -xc new 2>&1 <<< "$key")
+    check "-xc with that file moved away ($name): the key is saved" "0 yes" \
+        "$? $(test -f "$tmp/foreign/new.gpg" && echo yes || echo no)"
+    rm -f "$tmp/foreign/new.gpg" "$tmp/planted.moved"
 done
 # gpg can report success having decrypted nothing, whatever passphrase
 # it was given, as it does of a passphrase packet alone.  A stand-in
 # does that with every file: the real key file is then no proof of a
 # passphrase either.  ttp doesn't go by how gpg ends alone: it has gpg
 # write an account of what it does (to fd 6), and that must say that
-# it decrypted the file.  When the stand-in says that as well, what
-# came out is still not a key.
+# it decrypted the file, and that what it decrypted passed its
+# integrity check.  When the stand-in says that as well, what came out
+# is still not a key.
 mkdir -p "$tmp/nullbin"
 cat > "$tmp/nullbin/gpg" <<EOF
 #!/bin/sh
 case " \$* " in
     *" -d "*)
         cat > /dev/null
-        test ! -e "$tmp/null-says-decrypted" || echo "[GNUPG:] DECRYPTION_OKAY" >&6
+        test ! -e "$tmp/null-says-decrypted" || printf '[GNUPG:] %s\n' DECRYPTION_OKAY GOODMDC >&6
         exit 0
         ;;
 esac
@@ -1601,14 +1848,109 @@ for way in "gpg asks" "ttp asks"; do
             "$prog: couldn't decrypt demo's key" "$(printf '%s\n' "$out" | tail -n 1)"
     done
 done
+# Nor is a key taken unless gpg says that what it decrypted passed its
+# integrity check.  gpg fails a file whose check fails, but can be set
+# to go on all the same (ignore-mdc-error in gpg.conf): until 2.5 it
+# then prints what it decrypted, reports that it decrypted the file,
+# and ends well.  What it doesn't report is that the check passed.
+# First a stand-in says what gpg says then.
+for way in "gpg asks" "ttp asks"; do
+    printf '%s\n' "${said_well[@]}" | grep -v GOODMDC > "$tmp/gpg-said"
+    printf 'test-passphrase\n' > "$tmp/answers"
+    case $way in
+        "gpg asks") out=$(noagent='' keydir=$tmp/config/ttp ttydev=$tmp/nowhere/tty gpgcmd=$tmp/saidbin/gpg main -x demo 2>&1) ;;
+        *) out=$(noagent='' keydir=$tmp/config/ttp ttydev=$tmp/answers gpgcmd=$tmp/saidbin/gpg main -n -x demo 2>&1) ;;
+    esac
+    check "a key file that gpg doesn't say passed its integrity check ($way): exit status" 1 "$?"
+    check "a key file that gpg doesn't say passed its integrity check ($way): says so, and that the key couldn't be decrypted" \
+        "$prog: gpg didn't report that $tmp/config/ttp/demo.gpg passed its integrity check, so $prog won't use what it printed"$'\n'"$prog: couldn't decrypt demo's key" \
+        "$(printf '%s\n' "$out" | tail -n 2)"
+    check "a key file that gpg doesn't say passed its integrity check ($way): no code" no \
+        "$(printf '%s\n' "$out" | grep -q '^[0-9]\{6\}$' && echo yes || echo no)"
+done
+# Then the real gpg, set so, with the changed key file of an earlier
+# test, from which it prints a key that isn't the one that was saved.
+# (gpg 2.5 fails such a file however it is set.)
+gpg_with_conf gpgignorebin ignore-mdc-error
+mkdir -p "$tmp/passed"
+cp "$tmp/changed.backup" "$tmp/passed/passed.gpg"
+got=$(printf 'test-passphrase\n' | "$tmp/gpgignorebin/gpg" --batch --pinentry-mode loopback -q --passphrase-fd 0 \
+    -d "$tmp/passed/passed.gpg" 2> /dev/null)
+got="$? $got"
+case $got in
+    "0 "*) check "gpg with ignore-mdc-error in its gpg.conf prints the changed key, and ends well" \
+        "0 ${key:0:25}X${key:26}" "$got" ;;
+esac
+printf 'test-passphrase\n' > "$tmp/answers"
+out=$(noagent='' keydir=$tmp/passed ttydev=$tmp/answers gpgcmd=$tmp/gpgignorebin/gpg main -n -x passed 2>&1)
+check "a changed key file, with ignore-mdc-error in gpg.conf: exit status" 1 "$?"
+check "a changed key file, with ignore-mdc-error in gpg.conf: the key couldn't be decrypted" \
+    "$prog: couldn't decrypt passed's key" "$(printf '%s\n' "$out" | tail -n 1)"
+check "a changed key file, with ignore-mdc-error in gpg.conf: no code" no \
+    "$(printf '%s\n' "$out" | grep -q '^[0-9]\{6\}$' && echo yes || echo no)"
+# Nor is the passphrase of a new key checked with it, or the key in
+# it saved again.
+printf '%s\n' test-passphrase test-passphrase test-passphrase > "$tmp/answers"
+out=$(keydir=$tmp/passed ttydev=$tmp/answers gpgcmd=$tmp/gpgignorebin/gpg main -xc passednew 2>&1 <<< "$key")
+check "-xc, the newest key file a changed one, with ignore-mdc-error in gpg.conf: nothing saved" "1 no" \
+    "$? $(test -e "$tmp/passed/passednew.gpg" && echo yes || echo no)"
+printf 'test-passphrase\n' > "$tmp/answers"
+out=$(keydir=$tmp/passed ttydev=$tmp/answers gpgcmd=$tmp/gpgignorebin/gpg main -xr passed 2>&1)
+check "-xr of a changed key file, with ignore-mdc-error in gpg.conf: left as it was" "1 same" \
+    "$? $(cmp -s "$tmp/changed.backup" "$tmp/passed/passed.gpg" && echo same || echo changed)"
+# What -c says then, with the stand-in, is what it says when gpg fails
+# for a reason of its own.  Nothing is said of moving the file, as
+# with BADMDC: gpg hasn't said that the file is at fault.
+printf '%s\n' "${said_well[@]}" | grep -v GOODMDC > "$tmp/gpg-said"
+printf '%s\n' test-passphrase test-passphrase test-passphrase > "$tmp/answers"
+out=$(keydir=$tmp/passed ttydev=$tmp/answers gpgcmd=$tmp/saidbin/gpg main -xc passednew 2>&1 <<< "$key")
+check "-xc, the newest key file one that gpg doesn't say passed its integrity check: nothing saved" "1 no" \
+    "$? $(test -e "$tmp/passed/passednew.gpg" && echo yes || echo no)"
+check "-xc, the newest key file one that gpg doesn't say passed its integrity check: says so, and no advice to move the file" \
+    "$prog: gpg didn't report that $tmp/passed/passed.gpg passed its integrity check, so $prog won't use what it printed"$'\n'"$prog: couldn't decrypt passed's key, your newest, to check the passphrase" \
+    "$(printf '%s\n' "$out" | tail -n 2)"
+# gpg before 2.2.8 went on by itself where data had no integrity check,
+# under some ciphers (before 2.1.9, under any), and so does a later
+# one that is set to go on (ignore-mdc-error).  The stand-in says what
+# such a gpg says of the file with no check of an earlier test, which
+# is under AES: ttp says of it what it says with a gpg that fails the
+# file, and no more.
+printf '%s\n' '[GNUPG:] NEED_PASSPHRASE_SYM 7 3 2' '[GNUPG:] BEGIN_DECRYPTION' '[GNUPG:] DECRYPTION_INFO 0 7' \
+    '[GNUPG:] PLAINTEXT 62 0 ' '[GNUPG:] PLAINTEXT_LENGTH 33' '[GNUPG:] DECRYPTION_OKAY' '[GNUPG:] END_DECRYPTION' \
+    > "$tmp/gpg-said"
+printf 'test-passphrase\n' > "$tmp/answers"
+out=$(noagent='' keydir=$tmp/config/ttp ttydev=$tmp/answers gpgcmd=$tmp/saidbin/gpg main -n -x nocheck 2>&1)
+check "a file with no integrity check that gpg decrypts all the same: exit status" 1 "$?"
+check "a file with no integrity check that gpg decrypts all the same: says why it isn't used, that the key couldn't be decrypted, and no more" \
+    "$prog: $tmp/config/ttp/nocheck.gpg has no integrity check, so $prog won't use it; if you trust the file, 'gpg --ignore-mdc-error -d' shows the key in it: move the file away, then save the key again with '$prog -c'"$'\n'"$prog: couldn't decrypt nocheck's key" \
+    "$(printf '%s\n' "$out" | grep "^$prog: ")"
+check "a file with no integrity check that gpg decrypts all the same: no code" no \
+    "$(printf '%s\n' "$out" | grep -q '^[0-9]\{6\}$' && echo yes || echo no)"
+# Nor does -c call such a file damaged when it is the newest: it has no
+# check to fail, and ttp has said what can be done about it.
+mkdir -p "$tmp/unch"
+cp "$tmp/config/ttp/nocheck.gpg" "$tmp/unch/nocheck.gpg"
+printf '%s\n' test-passphrase test-passphrase test-passphrase > "$tmp/answers"
+out=$(keydir=$tmp/unch ttydev=$tmp/answers gpgcmd=$tmp/saidbin/gpg main -xc new 2>&1 <<< "$key")
+check "-xc, the newest key file one with no integrity check that gpg decrypts all the same: nothing saved" "1 no" \
+    "$? $(test -e "$tmp/unch/new.gpg" && echo yes || echo no)"
+check "-xc, the newest key file one with no integrity check that gpg decrypts all the same: says why it isn't used, and doesn't call it damaged" \
+    "$prog: $tmp/unch/nocheck.gpg has no integrity check, so $prog won't use it; if you trust the file, 'gpg --ignore-mdc-error -d' shows the key in it: move the file away, then save the key again with '$prog -c'"$'\n'"$prog: couldn't decrypt nocheck's key, your newest, to check the passphrase" \
+    "$(printf '%s\n' "$out" | grep "^$prog: ")"
 # gpg's account is read a line at a time.  A line of it can end with
 # the name that a file had when it was encrypted, which whoever made the
 # file chose: the words within such a line are not gpg's.
-printf '%s\n' '[GNUPG:] PLAINTEXT 62 0 [GNUPG:] DECRYPTION_OKAY' > "$tmp/gpg-said"
-printf 'test-passphrase\n' > "$tmp/answers"
-out=$(noagent='' keydir=$tmp/config/ttp ttydev=$tmp/answers gpgcmd=$tmp/saidbin/gpg main -n -x demo 2>&1)
-check "a gpg whose account has the words inside another line: no code" "1 no" \
-    "$? $(printf '%s\n' "$out" | grep -q '^[0-9]\{6\}$' && echo yes || echo no)"
+for words in DECRYPTION_OKAY GOODMDC; do
+    case $words in
+        DECRYPTION_OKAY) set -- '[GNUPG:] PLAINTEXT 62 0 [GNUPG:] DECRYPTION_OKAY' '[GNUPG:] GOODMDC' ;;
+        *) set -- '[GNUPG:] PLAINTEXT 62 0 [GNUPG:] GOODMDC' '[GNUPG:] DECRYPTION_OKAY' ;;
+    esac
+    printf '%s\n' "$@" > "$tmp/gpg-said"
+    printf 'test-passphrase\n' > "$tmp/answers"
+    out=$(noagent='' keydir=$tmp/config/ttp ttydev=$tmp/answers gpgcmd=$tmp/saidbin/gpg main -n -x demo 2>&1)
+    check "a gpg whose account has $words inside another line: no code" "1 no" \
+        "$? $(printf '%s\n' "$out" | grep -q '^[0-9]\{6\}$' && echo yes || echo no)"
+done
 # The message shows the file's name as every other message does.
 cp "$tmp/config/ttp/demo.gpg" "$tmp/config/ttp/"$'odd\033name.gpg'
 : > "$tmp/gpg-said"
@@ -1617,6 +1959,13 @@ out=$(noagent='' keydir=$tmp/config/ttp ttydev=$tmp/answers gpgcmd=$tmp/saidbin/
 check_contains "a key file that gpg says nothing of, under a name with a control character: shown as ?" \
     "gpg didn't report that it decrypted $tmp/config/ttp/odd?name.gpg with a passphrase" "$out"
 check "a key file that gpg says nothing of, under a name with a control character: none reaches the terminal" no \
+    "$(printf '%s\n' "$out" | grep -q $'\033' && echo yes || echo no)"
+printf '%s\n' "${said_well[@]}" | grep -v GOODMDC > "$tmp/gpg-said"
+printf 'test-passphrase\n' > "$tmp/answers"
+out=$(noagent='' keydir=$tmp/config/ttp ttydev=$tmp/answers gpgcmd=$tmp/saidbin/gpg main -n -x $'odd\033name' 2>&1)
+check_contains "a key file that gpg doesn't say passed its integrity check, under such a name: shown as ?" \
+    "gpg didn't report that $tmp/config/ttp/odd?name.gpg passed its integrity check" "$out"
+check "a key file that gpg doesn't say passed its integrity check, under such a name: none reaches the terminal" no \
     "$(printf '%s\n' "$out" | grep -q $'\033' && echo yes || echo no)"
 rm -f "$tmp/config/ttp/"$'odd\033name.gpg'
 # The same for the modes that check a passphrase with a key file, or
@@ -1632,6 +1981,20 @@ out=$(keydir=$tmp/config/ttp ttydev=$tmp/answers gpgcmd=$tmp/swapbin/gpg main -x
 check "-xr, the key file swapped for a file that isn't encrypted: left as it was" "1 same" \
     "$? $(cmp -s "$tmp/swapr.before" "$tmp/config/ttp/swapr.gpg" && echo same || echo changed)"
 rm -f "$tmp/config/ttp/swapr.gpg" "$tmp/swapr.before" "$tmp/config/ttp/swapnew.gpg"
+# gpg.conf can have gpg say more of what it does (verbose), and set
+# twice it has gpg write its list of a file's packets among its
+# messages, not where ttp reads it.  No key file's kind was known then:
+# so not that a legacy key is one, which gpg has to be told to decrypt.
+# ttp asks for the list with that setting off.
+gpg_with_conf gpgverbosebin verbose verbose
+mkdir -p "$tmp/verbose"
+legacy_key "$tmp/verbose/legacy.gpg"
+check "with verbose twice in gpg.conf: the kind of a key file is still found" "legacy old" \
+    "$(gpgcmd=$tmp/gpgverbosebin/gpg key_kind "$tmp/verbose/legacy.gpg") $(gpgcmd=$tmp/gpgverbosebin/gpg key_kind "$tmp/whole.gpg")"
+printf 'test-passphrase\n' > "$tmp/answers"
+out=$(noagent='' keydir=$tmp/verbose ttydev=$tmp/answers gpgcmd=$tmp/gpgverbosebin/gpg main -n -x legacy 2> /dev/null)
+check "with verbose twice in gpg.conf: a legacy key still gives a code" "0 yes" \
+    "$? $(printf '%s\n' "$out" | grep -q '^[0-9]\{6\}$' && echo yes || echo no)"
 # For a legacy key, gpg is told to go on without an integrity check.  If
 # the file it then reads is one of today's, with a check that fails
 # because the file was changed, gpg before 2.5 goes on all the same,
@@ -1763,6 +2126,34 @@ else
     newer_form=
 fi
 rm -f "$tmp/config/ttp/ocb.gpg"
+# Not every gpg that reads such a key file can write one: the 2.2
+# releases from 2.2.21 on can't.  So here is one that gpg 2.4.4 saved,
+# with ttp's settings: the RFC key again, under the test passphrase.
+# With a gpg that decrypts it, ttp uses it like any other key; with one
+# that doesn't, ttp shows no key.
+printf '\214\115\005\011\002\003\012\116\064\207\067\255\002\204\076\377\352\066\300\061\317\021\061\122\105\235\276\037\346\036\021\051\151\166\044\023\334\055\347\326\071\006\246\245\226\024\176\112\010\101\165\354\362\026\055\140\256\017\104\004\164\272\264\050\227\007\367\014\042\132\263\116\345\307\024\244\265\135\227\324\122\001\011\002\020\241\227\114\374\222\205\157\203\001\175\137\007\243\221\347\030\143\363\266\045\221\156\012\203\072\125\236\275\242\010\030\315\307\365\033\300\362\306\223\337\070\100\307\102\303\211\322\372\362\302\134\025\356\324\234\033\363\216\242\201\162\204\004\110\112\232\334\116\026\204\347\112\137\340\233\317\023\126' \
+    > "$tmp/config/ttp/saved-ocb.gpg"
+if test "$(printf 'test-passphrase\n' | "$real_gpg" --batch --pinentry-mode loopback -q --passphrase-fd 0 \
+        -d "$tmp/config/ttp/saved-ocb.gpg" 2> /dev/null)" = "$key"; then
+    check_kind "saved key file in gpg's newer form: kind" current "$tmp/config/ttp/saved-ocb.gpg"
+    run -xv saved-ocb
+    check "saved key file in gpg's newer form: -xv shows the key" \
+        "0 otpauth://totp/saved-ocb?secret=$key&issuer=saved-ocb" "$rc $(printf '%s\n' "$out" | grep otpauth)"
+    runt 'wrong-passphrase\n' -n -xv saved-ocb
+    check "saved key file in gpg's newer form, wrong passphrase: shows no key" "1 no" \
+        "$rc $(printf '%s\n' "$out" | grep -q otpauth && echo yes || echo no)"
+    runt 'test-passphrase\n' -xr saved-ocb
+    check "saved key file in gpg's newer form: -xr: exit status" 0 "$rc"
+    check_kind "saved key file in gpg's newer form: -xr: still current" current "$tmp/config/ttp/saved-ocb.gpg"
+    run -xv saved-ocb
+    check "saved key file in gpg's newer form: -xr: same key" \
+        "0 otpauth://totp/saved-ocb?secret=$key&issuer=saved-ocb" "$rc $(printf '%s\n' "$out" | grep otpauth)"
+else
+    run -xv saved-ocb
+    check "saved key file in gpg's newer form, with a gpg that can't read it: shows no key" "1 no" \
+        "$rc $(printf '%s\n' "$out" | grep -q otpauth && echo yes || echo no)"
+fi
+rm -f "$tmp/config/ttp/saved-ocb.gpg"
 # Some versions of gpg (2.2.21 to 2.2.27 at least, and 2.3.0 to 2.3.2)
 # can decrypt such a key file, but don't pass over its data when they
 # only list the file: they read on inside the data, and list what they
@@ -2086,7 +2477,15 @@ echo "NOT!VALID" | "$real_gpg" --batch --pinentry-mode loopback -q --passphrase-
     -o "$tmp/apart/planted.gpg" 4< <(printf 'test-passphrase\n')
 check "-xc when the newest key file holds no key: prints its question and no more" "1 $question" \
     "$(apart "$real_gpg" 'test-passphrase\n' -xc second <<< "$key")"
+echo "not a key" > "$tmp/apart/planted.gpg"
+check "-xc when the newest key file is one that ttp won't use: prints its question and no more" "1 $question" \
+    "$(apart "$real_gpg" 'test-passphrase\n' -xc second <<< "$key")"
+cp "$tmp/changed.moved" "$tmp/apart/planted.gpg"
+check "-xc when the newest key file fails its integrity check: prints its question and no more" "1 $question" \
+    "$(apart "$real_gpg" 'test-passphrase\n' -xc second <<< "$key")"
 rm -f "$tmp/apart/planted.gpg"
+check "-xc when gpg can't decrypt the newest key file: prints its question and no more" "1 $question" \
+    "$(apart "$tmp/brokenbin/gpg" 'test-passphrase\n' -xc second <<< "$key")"
 gpg_saving "$tmp/bad-nocheck"
 check "-xc when gpg saves a key that ttp wouldn't open: prints its question and no more" "1 $question" \
     "$(apart "$tmp/badencbin/gpg" 'test-passphrase\n' -xc second <<< "$key")"
@@ -2202,6 +2601,122 @@ out=$(keydir=$tmp/forms ttydev=$tmp/answers gpgcmd=$real_gpg main -x sharp 2>&1)
 check "a key saved under a passphrase with other forms opens with it" 0 "$?"
 check "a key saved under a passphrase with other forms: saved as typed" "$key" \
     "$(gopens "$tmp/forms/sharp.gpg" $'Stra\303\237e')"
+check "a key saved under a passphrase with a byte old gpg dropped: nothing is said of the passphrase" 0 \
+    "$(printf '%s\n' "$out" | grep -c 'this passphrase')"
+
+# A key that ttp saves under a passphrase with a tab or a control
+# character in it, or one too long for gpg's own prompt, opens only
+# where ttp reads the passphrase, which for a code and for -v is with
+# -n.  ttp says so once it has saved a key under one, and only then.
+mkdir -p "$tmp/noted" "$tmp/noencbin"
+# A gpg that fails when it is asked to encrypt.
+cat > "$tmp/noencbin/gpg" <<EOF
+#!/bin/sh
+case " \$* " in
+    *" -c "*) exit 2 ;;
+esac
+exec "$real_gpg" "\$@"
+EOF
+chmod +x "$tmp/noencbin/gpg"
+# noted ANSWERS ARGS...: run ttp on the keys in $tmp/noted, typing
+# ANSWERS (with \n escapes) at its prompts, with the gpg in $notedgpg if
+# that is set; sets $out and $rc.
+noted() {
+    printf '%b' "$1" > "$tmp/answers"
+    shift
+    out=$(keydir=$tmp/noted ttydev=$tmp/answers gpgcmd=${notedgpg:-$real_gpg} main "$@" 2>&1)
+    rc=$?
+}
+# said_after WORDS NAME: whether $out has WORDS and then, on the next
+# line, the note about a passphrase with a tab, for the key NAME.
+said_after() {
+    local nl=$'\n'
+    case "$out" in
+        *"$1$nl$prog: this passphrase $tabbed_note: for a code, or for -v, put -n first ('$prog -n $2')") echo yes ;;
+        *) echo "no: $out" ;;
+    esac
+}
+noted 'a\tb\na\tb\n' -xc first <<< "$key"
+check "-xc, a first key under a passphrase with a tab: exit status" 0 "$rc"
+check "-xc, a first key under a passphrase with a tab: says that the key needs -n" yes \
+    "$(said_after "Repeat passphrase: " first)"
+check "-xc, a first key under a passphrase with a tab: saved under it as typed" "$key" \
+    "$(gopens "$tmp/noted/first.gpg" $'a\tb')"
+noted 'a\tb\n' -xc second <<< "$key"
+check "-xc, another key under that passphrase: says so of that key" "0 yes" \
+    "$rc $(said_after "Passphrase: " second)"
+# The note has the key's name as ttp shows names elsewhere.  -c takes a
+# name with a character in it that doesn't show at all (here a byte
+# order mark), and -r one with a control character, for a key that has
+# it already.
+noted 'a\tb\n' -xc $'bo\357\273\277m' <<< "$key"
+check "-xc under that passphrase, a name that isn't shown as it is: the note has it as it is shown" "0 yes" \
+    "$rc $(said_after "Passphrase: " "bo?m")"
+mv "$tmp/noted/"$'bo\357\273\277m.gpg' "$tmp/noted/"$'odd\033[2Jname.gpg'
+noted 'a\tb\n' -xr $'odd\033[2Jname'
+check "-xr under that passphrase, a name with a control character: the note has it as it is shown" "0 yes" \
+    "$rc $(said_after "Re-encrypted odd?[2Jname's key." "odd?[2Jname")"
+rm -f "$tmp/noted/"$'odd\033[2Jname.gpg'
+notedgpg=$tmp/noencbin/gpg noted 'a\tb\n' -xc third <<< "$key"
+check "-xc under that passphrase, the key not saved: nothing is said of the passphrase" "1 0" \
+    "$rc $(printf '%s\n' "$out" | grep -c 'this passphrase')"
+noted 'a\tb\n' -xr first
+check "-xr under that passphrase: says so once the key is saved" "0 yes" \
+    "$rc $(said_after "Re-encrypted first's key." first)"
+notedgpg=$tmp/noencbin/gpg noted 'a\tb\n' -xr first
+check "-xr under that passphrase, the key not saved: nothing is said of the passphrase" "1 0" \
+    "$rc $(printf '%s\n' "$out" | grep -c 'this passphrase')"
+noted '\na\tb\n' -xC <<< "otpauth://totp/Two:me?secret=$key&issuer=Two"
+check "-xC under that passphrase: says so once the keys are imported" "0 yes" \
+    "$rc $(said_after "Imported two." service)"
+notedgpg=$tmp/noencbin/gpg noted '\na\tb\n' -xC <<< "otpauth://totp/Three:me?secret=$key&issuer=Three"
+check "-xC under that passphrase, nothing imported: nothing is said of the passphrase" "1 0" \
+    "$rc $(printf '%s\n' "$out" | grep -c 'this passphrase')"
+# -R says it of the new passphrase, not of the one the keys had.  (One
+# key is enough to see that, and quicker.)
+rm -f "$tmp/noted/first.gpg" "$tmp/noted/two.gpg"
+noted 'a\tb\nplain words\nplain words\n' -xR
+check "-xR from that passphrase to a plain one: nothing is said of either" "0 0" \
+    "$rc $(printf '%s\n' "$out" | grep -c 'this passphrase')"
+noted 'plain words\nc\0001d\nc\0001d\n' -xR
+check "-xR to a passphrase with a control character: says so once the keys are saved" "0 yes" \
+    "$rc $(said_after "Re-encrypted 1 of 1 keys." service)"
+check "-xR to a passphrase with a control character: the keys are saved under it as typed" "$key" \
+    "$(gopens "$tmp/noted/second.gpg" $'c\001d')"
+notedgpg=$tmp/noencbin/gpg noted 'c\0001d\ne\tf\ne\tf\n' -xR
+check "-xR to such a passphrase, no key saved: nothing is said of the passphrase" "1 0" \
+    "$rc $(printf '%s\n' "$out" | grep -c 'this passphrase')"
+# The length is counted in bytes, and 255 of them are not too many.
+noted 'c\0001d\n'"0$long"'\n'"0$long"'\n' -xR
+check_contains "-xR to a passphrase of 256 bytes: says that gpg's own prompt takes fewer" \
+    "$prog: this passphrase $long_note: for a code, or for -v, put -n first ('$prog -n service')" "$out"
+noted "0$long"'\n'"$long"'\n'"$long"'\n' -xR
+check "-xR to a passphrase of 255 bytes: nothing is said of it" "0 0" \
+    "$rc $(printf '%s\n' "$out" | grep -c 'this passphrase')"
+# It is said where only some of the keys were saved, too.  Here one key
+# of two is under a passphrase that is never typed, so -R leaves it.
+cp "$tmp/whole.gpg" "$tmp/noted/other.gpg"
+touch -t 200001010000 "$tmp/noted/other.gpg"
+noted "$long"'\ng\th\ng\th\n' -xR
+check "-xR to a passphrase with a tab, one key of two saved: says so, and then which key was left" \
+    "1 Re-encrypted 1 of 2 keys."$'\n'"$prog: this passphrase $tabbed_note: for a code, or for -v, put -n first ('$prog -n service')"$'\n'"$prog: these keys were left as they were: other" \
+    "$rc $(printf '%s\n' "$out" | tail -n 3)"
+# And here one of two is imported: this gpg fails to save the key that
+# is to be called bad.
+mkdir -p "$tmp/halfencbin"
+cat > "$tmp/halfencbin/gpg" <<EOF
+#!/bin/sh
+case " \$* " in
+    *" -c "*"/.bad.gpg.new "*) exit 2 ;;
+esac
+exec "$real_gpg" "\$@"
+EOF
+chmod +x "$tmp/halfencbin/gpg"
+notedgpg=$tmp/halfencbin/gpg noted '\n\ng\th\n' -xC \
+    <<< "otpauth://totp/Good:me?secret=$key&issuer=Good"$'\n'"otpauth://totp/Bad:me?secret=$key&issuer=Bad"
+check "-xC under that passphrase, one key of two imported: says so, and then which key wasn't" \
+    "1 Imported good."$'\n'"$prog: this passphrase $tabbed_note: for a code, or for -v, put -n first ('$prog -n service')"$'\n'"$prog: couldn't import: bad" \
+    "$rc $(printf '%s\n' "$out" | tail -n 3)"
 
 # A mistake with the passphrase gets two more tries.
 mkdir -p "$tmp/retry"
@@ -2369,6 +2884,21 @@ check "-xR, file that isn't a key: not asked about" no \
 check_contains "-xR, the answers end: the key is skipped" "these keys were left as they were: k6, k7" "$out"
 check "-xR, file that isn't a key: left alone" "not a key" "$(cat "$tmp/rkeys/k7.gpg")"
 check "-xR, file that isn't a key: the others are done" "$key" "$(opens k5 pass-newer)"
+# Nor is one asked about that fails its integrity check: no other
+# passphrase would open it either.
+mkdir -p "$tmp/rdmg"
+cp "$tmp/whole.gpg" "$tmp/rdmg/good.gpg"
+cp "$tmp/changed.backup" "$tmp/rdmg/bad.gpg"
+printf '%s\n' test-passphrase pass-new pass-new > "$tmp/answers"
+out=$(keydir=$tmp/rdmg ttydev=$tmp/answers main -xR 2>&1)
+check "-xR, a key file that fails its integrity check: exit status, and the summary" "1 Re-encrypted 1 of 2 keys." \
+    "$? $(printf '%s\n' "$out" | grep Re-encrypted)"
+check_contains "-xR, a key file that fails its integrity check: message" \
+    "couldn't decrypt bad's key; leaving it as it is" "$out"
+check "-xR, a key file that fails its integrity check: not asked about" no \
+    "$(printf '%s\n' "$out" | grep -q 'Passphrase for bad' && echo yes || echo no)"
+check "-xR, a key file that fails its integrity check: left alone, and the other is done" "same $key" \
+    "$(cmp -s "$tmp/changed.backup" "$tmp/rdmg/bad.gpg" && echo same || echo changed) $(gopens "$tmp/rdmg/good.gpg" pass-new)"
 rm -f "$tmp/rkeys/k7.gpg"
 
 # Names are shown without their control characters by -R and -c too.
@@ -2405,6 +2935,15 @@ out=$(keydir=$tmp/rnames ttydev=$tmp/answers gpgcmd=$real_gpg main -xc new 2>&1 
 check_contains "-xc with the wrong passphrase: the newest key's name is shown without control characters" \
     "it doesn't open tab?bed's key" "$out"
 shown+=$out
+# The same for a newest file that opens, and holds no key.
+echo "NOT!VALID" | "$real_gpg" --batch --pinentry-mode loopback -q --passphrase-fd 4 -c \
+    -o "$tmp/rnames/"$'note\033[2J.gpg' 4< <(printf 'test-passphrase\n')
+printf 'test-passphrase\n' > "$tmp/answers"
+out=$(keydir=$tmp/rnames ttydev=$tmp/answers gpgcmd=$real_gpg main -xc new 2>&1 <<< "$key")
+check_contains "-xc when the newest key file holds no key: message, with the file to move away" \
+    "note?[2J's key, your newest, isn't a valid key, so the passphrase can't be checked with it; to add keys, move $tmp/rnames/note?[2J.gpg away" "$out"
+shown+=$out
+rm -f "$tmp/rnames/"$'note\033[2J.gpg'
 case "$shown" in
     *$'\033'*|*$'\t'*) fail "-xR and -xc, names with control characters: one reached the terminal" "$shown" ;;
 esac
@@ -2452,13 +2991,13 @@ check "-xC and -xc, the terminal gone after it was looked for: no files" "no no"
     "$(test -e "$tmp/rkeys/gone.gpg" && echo yes || echo no) $(test -e "$tmp/rkeys/k9.gpg" && echo yes || echo no)"
 
 # In POSIX mode, which POSIXLY_CORRECT in the environment turns on, a
-# redirection that fails can end the shell before it says anything.
-# (Before 5.1, bash in that mode can't read ttp at all.)
-if ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1))); then
-    out=$(POSIXLY_CORRECT=1 "$BASH" -c "$ttp_main" ttp "$ttp" "$tmp/no-such-terminal" -n -x demo 2>&1)
-    check "in POSIX mode, -n -x without a terminal: exit status" 1 "$?"
-    check "in POSIX mode, -n -x without a terminal: message" "ttp: there is no terminal to ask for the passphrase on" "$out"
-fi
+# redirection that fails can end the shell before it says anything,
+# and a bash before 5.1 can't read ttp at all.  ttp turns the mode off
+# as it starts.
+out=$(POSIXLY_CORRECT=1 "$BASH" -c "$ttp_main" ttp "$ttp" "$tmp/no-such-terminal" -n -x demo 2>&1)
+check "with POSIXLY_CORRECT in the environment, -n -x without a terminal: exit status" 1 "$?"
+check "with POSIXLY_CORRECT in the environment, -n -x without a terminal: message" \
+    "ttp: there is no terminal to ask for the passphrase on" "$out"
 out=$(keydir=$tmp/no-such-dir/ttp ttydev=$tmp/no-such-terminal gpgcmd=$real_gpg main -xc k9 2>&1 <<< "$key")
 check "-xc without a terminal: no key directory is made" no "$(test -e "$tmp/no-such-dir" && echo yes || echo no)"
 
@@ -3274,18 +3813,21 @@ rm -f "$tmp/config/ttp/synced.gpg" "$tmp/config/ttp/unsynced.gpg"
 # ttp's variables must not reach the environment of the programs it
 # runs, even when the environment it starts with has variables of the
 # same names: bash would then export ttp's too.  These stand-ins record
-# their environment.  (The runs are as with -n, where ttp holds the
-# passphrase when it runs gpg.  Where gpg asks, ttp holds nothing yet.)
+# their environment, and that they ran.  (The runs are as with -n, where
+# ttp holds the passphrase when it runs gpg.  Where gpg asks, ttp holds
+# nothing yet.)
 mkdir -p "$tmp/envbin" "$tmp/envhome"
 cat > "$tmp/envbin/gpg" <<EOF
 #!/bin/sh
 env >> "$tmp/env-seen"
+echo gpg >> "$tmp/env-ran"
 exec "$real_gpg" "\$@"
 EOF
 for tool in qrencode xclip; do
     cat > "$tmp/envbin/$tool" <<EOF
 #!/bin/sh
 env >> "$tmp/env-seen"
+echo $tool >> "$tmp/env-ran"
 cat > /dev/null
 EOF
 done
@@ -3312,11 +3854,38 @@ envrun -xC <<< "otpauth://totp/Three:me?secret=$key&issuer=Three" > /dev/null 2>
 printf '%s\n' env-passphrase env-passphrase2 env-passphrase2 > "$tmp/envtty"
 envrun -xR > /dev/null 2>&1
 check "environment: the runs worked" "one.gpg three.gpg two.gpg" "$(cd "$tmp/envhome/ttp" && echo *)"
-check "environment: gpg, qrencode and xclip all ran" yes \
-    "$(test "$(grep -c '^PATH=' "$tmp/env-seen")" -gt 12 && echo yes || echo no)"
+# The code is in ttp's hands only once gpg has run, so of these three
+# it is xclip that would be given it; and qrencode, the URI.
+check "environment: gpg, qrencode and xclip all ran" "gpg qrencode xclip " \
+    "$(sort -u "$tmp/env-ran" | tr '\n' ' ')"
 check "environment: no passphrase, key or URI in it" 0 \
     "$(grep -c -e env-passphrase -e "$key" -e otpauth:// "$tmp/env-seen")"
 check "environment: no code in it" 0 "$(grep -c '^code=[0-9]' "$tmp/env-seen")"
+# The environment can also have bash export every variable that is set
+# from then on (allexport, in SHELLOPTS), whatever its name.  ttp turns
+# that off before it sets any.
+: > "$tmp/env-seen"
+: > "$tmp/env-ran"
+# allrun ARGS...: run ttp with that setting in its environment.
+allrun() {
+    env PATH="$tmp/envbin:$PATH" XDG_CONFIG_HOME="$tmp/envhome" SHELLOPTS=allexport \
+        "$BASH" -c "$ttp_main" ttp "$ttp" "$tmp/envtty" "$@"
+}
+printf 'env-passphrase2\n' > "$tmp/envtty"
+allrun -xc four <<< "$key" > /dev/null 2>&1
+allrun -x one > /dev/null 2>&1
+DISPLAY=:0 allrun one > /dev/null 2>&1
+allrun -xv two > /dev/null 2>&1
+allrun -xr one > /dev/null 2>&1
+printf '%s\n' env-passphrase2 env-passphrase3 env-passphrase3 > "$tmp/envtty"
+allrun -xR > /dev/null 2>&1
+check "environment, with allexport in it: the runs worked" "four.gpg one.gpg three.gpg two.gpg" \
+    "$(cd "$tmp/envhome/ttp" && echo *)"
+check "environment, with allexport in it: gpg, qrencode and xclip all ran" "gpg qrencode xclip " \
+    "$(sort -u "$tmp/env-ran" | tr '\n' ' ')"
+check "environment, with allexport in it: no passphrase, key or URI in it" 0 \
+    "$(grep -c -e env-passphrase -e "$key" -e otpauth:// "$tmp/env-seen")"
+check "environment, with allexport in it: no code in it" 0 "$(grep -c '^code=[0-9]' "$tmp/env-seen")"
 
 # An empty XDG_CONFIG_HOME means ~/.config, as an unset one does.
 mkdir -p "$tmp/xdghome/.config/ttp"
@@ -3346,6 +3915,16 @@ if test -n "$utf8"; then
             $'Import ?\\c/ as c? (Y/n/other name)' "$out"
     done
     : > "$tmp/screen"
+    # A passphrase's length is counted in bytes there too, as gpg's own
+    # prompt counts it: 128 characters of two bytes each are too many.
+    wide=
+    for ((i = 0; i < 128; i++)); do
+        wide+=$'\303\251'
+    done
+    # shellcheck disable=SC2016
+    check_contains "pass_note in a UTF-8 locale: a passphrase is as long as its bytes" \
+        "this passphrase $long_note" \
+        "$(env LC_ALL="$utf8" "$BASH" -c 'source "$1"; pass_note "$2"' ttp "$ttp" "$wide" 2>&1)"
 else
     echo "  (no UTF-8 locale found; skipping the locale test)"
 fi
@@ -3386,8 +3965,32 @@ check "runs with a GnuPG home of their own: -xr with -n" 0 "$?"
 own_home '' -l
 # An agent would have made its socket here.  Where gpg can't say where
 # that is, or the path is too long for a socket, so that no agent could
-# start whatever ttp did, there is nothing to learn.
+# start whatever ttp did, there is nothing to learn.  (gpgconf 2.1.11
+# lists every directory whichever is asked for, each after its name,
+# with a colon, a comma or a percent sign in it written as %3a, %2c or
+# %25.  What is made of that list here is tried, with such a gpgconf,
+# on a home that has all three in its name, and "%2c" as well.)
+# listed_socket: the path of the agent's socket in such a list.
+listed_socket() {
+    sed -n 's/^agent-socket://p' | sed -e 's/%3a/:/g' -e 's/%2c/,/g' -e 's/%25/%/g'
+}
 agent_socket=$(GNUPGHOME=$tmp/ownhome/gnupg gpgconf --list-dirs agent-socket 2> /dev/null)
+case "$agent_socket" in
+    *$'\n'*)
+        agent_socket=$(printf '%s\n' "$agent_socket" | listed_socket)
+        mkdir -p "$tmp/o:,%2c"
+        out=$(GNUPGHOME="$tmp/o:,%2c" gpgconf --list-dirs agent-socket 2> /dev/null | listed_socket)
+        case "$out" in
+            "$tmp"/*)
+                check "the path of gpg-agent's socket, from gpgconf's list of every directory" \
+                    "$tmp/o:,%2c/S.gpg-agent" "$out"
+                ;;
+            *)
+                echo "  (gpgconf names no socket for gpg-agent in the home that it is given; skipping the check of its list of every directory)"
+                ;;
+        esac
+        ;;
+esac
 if test -n "$agent_socket" && test ${#agent_socket} -lt 100; then
     check "no gpg-agent is started with -n, or by the modes that save keys" no \
         "$(test -e "$agent_socket" && echo yes || echo no)"
@@ -3527,6 +4130,24 @@ check "without -n, no gpg-agent: what gpg said, what to do, and no wrong passphr
 says "problem with the agent: Too much data for IPC layer" "decryption failed: Bad session key"
 check_contains "without -n, a passphrase too long for gpg-agent: what to do" \
     "$prog: gpg asks for the passphrase through gpg-agent; with -n first, $prog asks for it itself" "$out"
+# An agent that doesn't let gpg ask for the passphrase itself, as none
+# before GnuPG 2.1.12 does unless it is set to.  These are the words of
+# gpg 2.1.11 for it; ttp names the setting.  (Further down, a real
+# agent is set so.)
+says "setting pinentry mode 'loopback' failed: Not supported" "problem with the agent: Not supported" \
+    "decryption failed: No secret key"
+check "without -n, an agent that doesn't let gpg ask: what gpg said, the setting, and what else can be done" \
+    "1 gpg: setting pinentry mode 'loopback' failed: Not supported|gpg: problem with the agent: Not supported|gpg: decryption failed: No secret key|$prog: gpg-agent isn't set to let gpg ask for the passphrase itself (allow-loopback-pinentry in gpg-agent.conf, which GnuPG before 2.1.12 needs for it); with -n first, $prog asks for it itself|$prog: couldn't decrypt demo's key|" \
+    "$rc $(printf '%s\n' "$out" | tr '\n' '|')"
+# An agent refuses the same request, whatever it is set to, when gpg
+# reaches it through the socket that is for use from another machine
+# (as one forwarded over ssh is).  These are gpg's words then, and the
+# setting has nothing to do with it: ttp doesn't name it.
+says "setting pinentry mode 'loopback' failed: Forbidden" "problem with the agent: Forbidden" \
+    "decryption failed: Bad session key"
+check "without -n, an agent that is reached from another machine: what gpg said, and what can be done, not the setting" \
+    "1 gpg: setting pinentry mode 'loopback' failed: Forbidden|gpg: problem with the agent: Forbidden|gpg: decryption failed: Bad session key|$prog: gpg asks for the passphrase through gpg-agent; with -n first, $prog asks for it itself|$prog: couldn't decrypt demo's key|" \
+    "$rc $(printf '%s\n' "$out" | tr '\n' '|')"
 # A key file that was changed gives no code.
 cp "$tmp/changed.backup" "$tmp/config/ttp/askchanged.gpg"
 asks test-passphrase -x askchanged
@@ -3708,11 +4329,73 @@ check "with -n, gpg is run in the C locale to decrypt" C "$(cat "$tmp/gpg-locale
 
 # A shell option in the environment doesn't change what ttp's patterns
 # match: with this one, -c would be taken for -C.  (BASHOPTS came with
-# bash 4.1, and is given with env because bash won't assign to it.)
+# bash 4.1: an older bash takes no shell option from it, so there this
+# check and the next say nothing of ttp.  It is given with env because
+# bash won't assign to it.)
 out=$(env BASHOPTS=nocasematch "$BASH" -c "$ttp_main" ttp "$ttp" "$tmp/tty" -xc cased 2>&1 <<< "$key")
 check "with nocasematch in the environment, -xc is still -xc" "0 yes" \
     "$? $(test -f "$tmp/config/ttp/cased.gpg" && echo yes || echo no)"
 rm -f "$tmp/config/ttp/cased.gpg"
+# With failglob, a pattern that matches no file is an error, and until
+# the first key is saved "*.gpg" matches none: no first key could be.
+mkdir -p "$tmp/nokeys/ttp"
+printf '%s\n' test-passphrase test-passphrase > "$tmp/answers"
+out=$(env BASHOPTS=failglob XDG_CONFIG_HOME="$tmp/nokeys" "$BASH" -c "$ttp_main" ttp "$ttp" "$tmp/answers" \
+    -xc first 2>&1 <<< "$key")
+check "with failglob in the environment, a first key is still saved" "0 yes" \
+    "$? $(test -f "$tmp/nokeys/ttp/first.gpg" && echo yes || echo "no: $out")"
+
+# Nor do the settings that bash can be started with from the
+# environment (SHELLOPTS): ttp turns off the ones that would change what
+# it does.  (allexport is tried above, with the programs that record
+# their environment.)
+mkdir -p "$tmp/opts/ttp" "$tmp/nocodebin"
+gkey "$tmp/opts/ttp/demo.gpg" test-passphrase
+# A zbarimg that finds no QR code on the screen, as the real one does
+# with this exit status.
+printf '#!/bin/sh\nexit 4\n' > "$tmp/nocodebin/zbarimg"
+chmod +x "$tmp/nocodebin/zbarimg"
+# optrun OPTION ARGS...: run ttp with OPTION in SHELLOPTS, on the one
+# key in $tmp/opts, with $tmp/opttty for a terminal.
+optrun() {
+    local opt=$1
+    shift
+    env SHELLOPTS="$opt" XDG_CONFIG_HOME="$tmp/opts" "$BASH" -c "$ttp_main" ttp "$ttp" "$tmp/opttty" "$@"
+}
+# With errexit, ttp ended where a command that it expects to fail did:
+# before it had said that a passphrase was wrong, and in the middle of
+# reading its completion script.
+printf 'wrong-passphrase\n' > "$tmp/opttty"
+out=$(optrun errexit -x demo 2>&1)
+check "with errexit in the environment, a wrong passphrase is still reported" \
+    "1 ttp: that passphrase doesn't open demo's key" "$? $(printf '%s\n' "$out" | quiet)"
+check "with errexit in the environment, the completion script is still printed" \
+    "$(ttp_cmd --completion bash)" "$(optrun errexit --completion bash 2>&1)"
+# With nounset it ended at the first variable that isn't set, such as
+# WAYLAND_DISPLAY here; with keyword, bash takes the "a=b" among a
+# command's arguments away from the command; and in POSIX mode (posix),
+# a bash before 5.1 couldn't read ttp at all: process substitution is
+# a syntax error to it there.
+printf 'test-passphrase\n' > "$tmp/opttty"
+for opt in nounset keyword posix; do
+    out=$(optrun "$opt" -x demo 2>&1)
+    rc=$?
+    out=$(printf '%s\n' "$out" | tail -n 1)
+    check "with $opt in the environment, a code is still given" "0 6 digits" \
+        "$rc $(printf '%s\n' "$out" | sed 's/^[0-9][0-9][0-9][0-9][0-9][0-9]$/6 digits/')"
+done
+# With noglob no key file is found.
+check "with noglob in the environment, the keys are still found" demo "$(optrun noglob -l 2> /dev/null)"
+# POSIXLY_CORRECT turns POSIX mode on as well, here for ttp run as it is
+# from a shell.
+out=$(env POSIXLY_CORRECT=1 XDG_CONFIG_HOME="$tmp/opts" "$BASH" "$ttp" -l 2> /dev/null)
+check "with POSIXLY_CORRECT in the environment, ttp still runs" "0 demo" "$? $out"
+# With pipefail, a zbarimg that found no QR code made a failure of
+# looking at the screen, where ttp goes on to ask for a paste.
+out=$(DISPLAY=:0 PATH="$tmp/nocodebin:$PATH" optrun pipefail -C 2>&1 < /dev/null)
+check "with pipefail in the environment, -C with no QR code on screen still asks for a paste" \
+    "1 Paste otpauth-migration:// or otpauth:// URIs, one per line, then an empty line:"$'\n'"ttp: no keys found" \
+    "$? $out"
 
 # A prompt that is stopped by a signal leaves the terminal as it was: the
 # exit handler hands stty the state that was saved before the prompt.
@@ -3801,18 +4484,36 @@ if mkfifo "$tmp/fifo" 2> /dev/null; then
             *gone*) rm -f "$tmp/fifo" ;;
         esac
         # It should go at once.  If the tests were started with the signal
-        # ignored it never will, so don't wait for it for ever.  (Older bash
-        # says on stderr that the job was terminated.)
-        {
-            kill -TERM "$pid"
-            for ((i = 0; i < 50; i++)); do
-                kill -0 "$pid" || break
-                sleep 0.1 || sleep 1
-            done
-            kill -KILL "$pid"
-            wait "$pid"
-        } 2> /dev/null
-        check "a prompt stopped by a signal, the terminal $now: killed by it" 143 "$?"
+        # ignored it never will, so it isn't waited for for ever: a second
+        # job ends it after five seconds, as in "limited" above and for
+        # the same reasons.  (Older bash says on stderr that a job was
+        # terminated.)
+        #
+        # ttp should be at its prompt still.  If it has ended instead,
+        # "wait" isn't asked how: other commands have finished since
+        # then, after which a bash before 4.3 can answer for another
+        # process (see "limited").
+        rm -f "$tmp/limited-done"
+        if kill -0 "$pid" 2> /dev/null; then
+            {
+                kill -TERM "$pid"
+                (
+                    for ((i = 0; i < 50; i++)); do
+                        sleep 0.1 || sleep 1
+                        test -e "$tmp/limited-done" && exit
+                    done
+                    kill -KILL "$pid"
+                ) > /dev/null &
+                timer=$!
+                wait "$pid"
+                rc=$?
+                : > "$tmp/limited-done"
+                wait "$timer"
+            } 2> /dev/null
+        else
+            rc="ended before the signal"
+        fi
+        check "a prompt stopped by a signal, the terminal $now: killed by it" 143 "$rc"
         exec 9>&-
         case $now in
             left*) set -- "-g"$'\n'"-a"$'\n'"-g"$'\n'"saved-state" ;;
@@ -3865,8 +4566,13 @@ if command -v python3 > /dev/null; then
     # and answers with it the next time, so that a wrong one typed after
     # the right one would never be asked for.  One that didn't open the
     # key is not kept: the right one is asked for after it.
+    #
+    # An agent before GnuPG 2.1.12 lets gpg ask for the passphrase
+    # itself only if it is set to allow that, as later ones are from
+    # the start: so this one is.
     agenthome=$(mktemp -d /tmp/ttp-agent.XXXXXX) || agenthome=
-    test -z "$agenthome" || echo allow-preset-passphrase > "$agenthome/gpg-agent.conf"
+    test -z "$agenthome" ||
+        printf '%s\n' allow-preset-passphrase allow-loopback-pinentry > "$agenthome/gpg-agent.conf"
     if test -n "$agenthome" && GNUPGHOME=$agenthome gpg-connect-agent /bye > /dev/null 2>&1; then
         # With no terminal at all, gpg can't ask.  It says so and
         # stops, and ttp with it.  (python3 starts ttp in a session of
@@ -3902,6 +4608,17 @@ if command -v python3 > /dev/null; then
             sh "$BASH" "$ttp" "$agenthome"
         check "Control-C at gpg's prompt, ttp's input elsewhere: ends ttp, and the terminal echoes again" \
             "status 130 0" "$(printf '%s\n' "$out" | grep -o 'status [0-9]*') $(printf '%s\n' "$out" | grep -x '[01]')"
+        # A shell that is typed at runs each program as a job of its
+        # own (monitor), and passes that on to the scripts it runs after
+        # "export SHELLOPTS".  ttp then couldn't put the terminal back:
+        # as a job in the background it was stopped for trying.  It
+        # turns the setting off as it starts.
+        # shellcheck disable=SC2016
+        on_terminal -s 'Enter passphrase: ' '^C' -- sh -c \
+            'trap : INT; env SHELLOPTS=monitor GNUPGHOME="$3" "$1" "$2" -x demo; echo "status $?"; stty -a | tr " ;" "\n\n" | grep -c -x -e -echo; :' \
+            sh "$BASH" "$ttp" "$agenthome"
+        check "Control-C at gpg's prompt, with monitor in the environment: ends ttp, and the terminal echoes again" \
+            "status 130 0" "$(printf '%s\n' "$out" | grep -o 'status [0-9]*') $(printf '%s\n' "$out" | grep -x '[01]')"
         # Control-\ does nothing there.  It would end gpg, with the
         # terminal left not echoing (and it ended the bash of macOS as
         # well), so ttp has the signal ignored, by itself and by what it
@@ -3928,17 +4645,27 @@ if command -v python3 > /dev/null; then
             "$(printf '%s\n' "$out" | grep -c -E '(^| )[0-9]{6}$') $(printf '%s\n' "$out" | grep -q test-passphrase && echo yes || echo no)"
         check_contains "on a terminal, without -n: exit status" "[exit 0]" "$out"
 
-        # With -n, what gpg-agent remembers is of no use.  The agent is
+        # With -n, what gpg-agent remembers is of no use.  Some agents
+        # hold the passphrase by now, from the check above in which gpg
+        # asked for it and it opened the key (those of GnuPG 2.1.11 and
+        # 2.5.24 do): then gpg asks for nothing here.  One that asks is
         # handed the passphrase to keep (in hexadecimal, under the name
         # gpg asks for it by: S and the salt in the key file), as an
-        # agent that remembers one would have it by now.  When it then
-        # answers gpg with it, ttp needs no passphrase; with -n it asks
-        # all the same, and a wrong answer is still wrong.
-        salt=$("$real_gpg" --batch --list-only --list-packets "$tmp/config/ttp/demo.gpg" 2> /dev/null |
-            sed -n 's/.*salt \([0-9A-Fa-f]\{16\}\).*/\1/p' | tr abcdef ABCDEF)
-        GNUPGHOME=$agenthome gpg-connect-agent \
-            "PRESET_PASSPHRASE S$salt -1 746573742D70617373706872617365" /bye > /dev/null 2>&1
+        # agent that remembers one would have it by now.  (Only then:
+        # the agent of 2.1.11 forgets what it remembered when it is
+        # handed one this way.)  When the agent then answers gpg with
+        # it, ttp needs no passphrase; with -n it asks all the same,
+        # and a wrong answer is still wrong.
         on_terminal -s 'Enter passphrase: ' not-the-passphrase -- env GNUPGHOME="$agenthome" "$BASH" "$ttp" -x demo
+        case $out in
+            *'Enter passphrase: '*)
+                salt=$("$real_gpg" --batch --list-only --list-packets "$tmp/config/ttp/demo.gpg" 2> /dev/null |
+                    sed -n 's/.*salt \([0-9A-Fa-f]\{16\}\).*/\1/p' | tr abcdef ABCDEF)
+                GNUPGHOME=$agenthome gpg-connect-agent \
+                    "PRESET_PASSPHRASE S$salt -1 746573742D70617373706872617365" /bye > /dev/null 2>&1
+                on_terminal -s 'Enter passphrase: ' not-the-passphrase -- env GNUPGHOME="$agenthome" "$BASH" "$ttp" -x demo
+                ;;
+        esac
         case $out in
             *'Enter passphrase: '*)
                 echo "  (gpg-agent doesn't answer with a passphrase it was given to keep; skipping the test of -n beside one that does)"
@@ -3960,6 +4687,32 @@ if command -v python3 > /dev/null; then
         GNUPGHOME=$agenthome gpgconf --kill gpg-agent > /dev/null 2>&1
     fi
 
+    # An agent that doesn't let gpg ask for the passphrase itself.  One
+    # from GnuPG 2.1.12 on is set not to; an older one doesn't know that
+    # setting, and is so as it comes.  gpg then can't ask, and ttp
+    # names the setting that it takes, and -n, which takes none.
+    loophome=$(mktemp -d /tmp/ttp-agent.XXXXXX) || loophome=
+    if test -n "$loophome"; then
+        echo no-allow-loopback-pinentry > "$loophome/gpg-agent.conf"
+        GNUPGHOME=$loophome gpg-connect-agent /bye > /dev/null 2>&1 || : > "$loophome/gpg-agent.conf"
+    fi
+    if test -n "$loophome" && GNUPGHOME=$loophome gpg-connect-agent /bye > /dev/null 2>&1; then
+        on_terminal -- env GNUPGHOME="$loophome" "$BASH" "$ttp" -x demo
+        check_contains "on a terminal, an agent that doesn't let gpg ask: ttp names the setting, and -n" \
+            "ttp: gpg-agent isn't set to let gpg ask for the passphrase itself (allow-loopback-pinentry in gpg-agent.conf, which GnuPG before 2.1.12 needs for it); with -n first, ttp asks for it itself" "$out"
+        check_contains "on a terminal, an agent that doesn't let gpg ask: exit status" "[exit 1]" "$out"
+        on_terminal -s 'Passphrase: ' test-passphrase -- env GNUPGHOME="$loophome" "$BASH" "$ttp" -n -x demo
+        check "on a terminal, an agent that doesn't let gpg ask: -n gives the code all the same" "1 1" \
+            "$(printf '%s\n' "$out" | grep -c -E '^[0-9]{6}$') $(printf '%s\n' "$out" | grep -c -F '[exit 0]')"
+    else
+        echo "  (no gpg-agent can be started here; skipping the test of one that doesn't let gpg ask)"
+    fi
+    if test -n "$loophome"; then
+        GNUPGHOME=$loophome gpgconf --kill gpg-agent > /dev/null 2>&1
+        rm -rf "$loophome"
+        loophome=
+    fi
+
     # Control-C at ttp's own prompt ends ttp, and what is typed next
     # shows again.  The shell that runs ttp here catches the signal, to
     # go on and ask the terminal whether it echoes: "-echo" is listed
@@ -3970,6 +4723,20 @@ if command -v python3 > /dev/null; then
         sh "$BASH" "$ttp"
     check_contains "Control-C at ttp's prompt: ends ttp" "status 130" "$out"
     check "Control-C at ttp's prompt: the terminal echoes again" 0 "$(printf '%s\n' "$out" | grep -x '[01]')"
+
+    # ttp says on stderr that a passphrase needs -n, once the key is
+    # saved under it.  Where stderr is a pipe that nothing reads any
+    # more, that is lost; the key is saved all the same, and ttp doesn't
+    # fail.  (On a terminal, ttp asks there and not on stderr.)
+    if test -p "$tmp/deaf"; then
+        # shellcheck disable=SC2016
+        on_terminal -s 'New passphrase: ' '?' -s 'Repeat passphrase: ' '?' -- env XDG_CONFIG_HOME="$tmp/deafdir" \
+            "$BASH" -c 'exec 8<> "$2" 9> "$2" 8<&-; printf "%s\n" "$3" | "$BASH" "$1" -xc first 2>&9' \
+            sh "$ttp" "$tmp/deaf" "$key"
+        check "-xc on a terminal, a passphrase that needs -n, stderr a pipe that nothing reads: no failure, and the key is saved" \
+            "1 $key" \
+            "$(printf '%s\n' "$out" | grep -c -F '[exit 0]') $(gopens "$tmp/deafdir/ttp/first.gpg" '?')"
+    fi
 
     # A key typed at -C's prompt ends at an empty line, and the question
     # about it is asked, and answered, on the terminal.
@@ -4184,12 +4951,14 @@ if command -v oathtool > /dev/null; then
             1) digits=8 period=30 ;;
             2) digits=6 period=60 ;;
         esac
+        # An older oathtool (2.6.1, for one) takes the algorithm's name
+        # in small letters only.
         case $(( n % 4 )) in
-            0|1) algorithm=SHA1 ;;
-            2) algorithm=SHA256 ;;
-            3) algorithm=SHA512 ;;
+            0|1) algorithm=SHA1 mode=sha1 ;;
+            2) algorithm=SHA256 mode=sha256 ;;
+            3) algorithm=SHA512 mode=sha512 ;;
         esac
-        want=$(oathtool --totp="$algorithm" -b -d "$digits" -s "${period}s" -N "@$time" "$secret")
+        want=$(oathtool --totp="$mode" -b -d "$digits" -s "${period}s" -N "@$time" "$secret")
         got=$(echo "otpauth://totp/x?secret=$secret&digits=$digits&period=$period&algorithm=$algorithm" | totp "$time")
         check "oathtool: $secret, $algorithm, digits=$digits, period=$period, time=$time" "$want" "$got"
     done
