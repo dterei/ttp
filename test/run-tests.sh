@@ -1162,19 +1162,21 @@ rm -f "$tmp/config/ttp/legacy.gpg"
 # changed bit in the file changes one bit of the key: a Y to an X.
 printf '%s\n' "$key" | "$real_gpg" --batch --pinentry-mode loopback --passphrase test-passphrase \
     -q --rfc4880 --cipher-algo AES256 --compress-algo none -c -o "$tmp/whole.gpg"
-size=$(wc -c < "$tmp/whole.gpg" | tr -d ' ')
-at=$((size - 30))
-# Read the byte with bash, as not every od takes the same options.  A
-# null byte reads as nothing.
-IFS= read -r -d '' -n 1 char < <(dd if="$tmp/whole.gpg" bs=1 skip="$at" count=1 2> /dev/null)
-string_bytes "$char"
-byte=${bytes[0]:-0}
-{
-    dd if="$tmp/whole.gpg" bs=1 count="$at" 2> /dev/null
+# flipped FILE AT MASK: print FILE with the bits of MASK changed in the
+# byte at offset AT.  The byte is read with bash, as not every od takes
+# the same options.  A null byte reads as nothing.
+flipped() {
+    local char byte
+    IFS= read -r -d '' -n 1 char < <(dd if="$1" bs=1 skip="$2" count=1 2> /dev/null)
+    string_bytes "$char"
+    byte=${bytes[0]:-0}
+    dd if="$1" bs=1 count="$2" 2> /dev/null
     # shellcheck disable=SC2059
-    printf "\\$(printf '%03o' $((byte ^ 1)))"
-    dd if="$tmp/whole.gpg" bs=1 skip=$((at + 1)) 2> /dev/null
-} > "$tmp/config/ttp/changed.gpg"
+    printf "\\$(printf '%03o' $((byte ^ $3)))"
+    dd if="$1" bs=1 skip=$(($2 + 1)) 2> /dev/null
+}
+size=$(wc -c < "$tmp/whole.gpg" | tr -d ' ')
+flipped "$tmp/whole.gpg" $((size - 30)) 1 > "$tmp/config/ttp/changed.gpg"
 check "changed key file: gpg still prints a key, a changed one" "${key:0:25}X${key:26}" \
     "$("$real_gpg" --batch --pinentry-mode loopback --passphrase test-passphrase -q \
         -d "$tmp/config/ttp/changed.gpg" 2> /dev/null)"
@@ -1211,7 +1213,7 @@ out=$(keydir=$tmp/dmg ttydev=$tmp/answers main -xc after 2>&1 <<< "$key")
 check "changed key file, the newest: -xc: exit status" 1 "$?"
 check_contains "changed key file, the newest: -xc: gpg's reason" "encrypted message has been manipulated" "$out"
 check "changed key file, the newest: -xc: what it is, and what to do about it" \
-    "$prog: chan?[2Jged's key, your newest, fails its integrity check, so the passphrase can't be checked with it; to add keys, move $tmp/dmg/chan?[2Jged.gpg away" \
+    "$prog: chan?[2Jged's key, your newest, is damaged, so the passphrase can't be checked with it; to add keys, move $tmp/dmg/chan?[2Jged.gpg away" \
     "$(printf '%s\n' "$out" | tail -n 1)"
 check "changed key file, the newest: -xc: no key saved, and no control character shown" "no 0" \
     "$(test -e "$tmp/dmg/after.gpg" && echo yes || echo no) $(printf '%s\n' "$out" | grep -c $'\033')"
@@ -1243,22 +1245,87 @@ check "-xc when gpg can't decrypt the newest key file for a reason of its own: g
     "$(printf '%s\n' "$out" | tail -n 2)"
 check "-xc when gpg can't decrypt the newest key file for a reason of its own: no key saved" no \
     "$(test -e "$tmp/dmg/after.gpg" && echo yes || echo no)"
+# Damage shows in a second way in a key file as ttp saves it, which is
+# compressed: what gpg decrypts may not uncompress, and gpg stops there,
+# before it gets to the integrity check.  That is the file's fault as
+# well.  The bit changed here is in the first byte of the compressed
+# data, 20 bytes into what is encrypted, which starts 18 bytes into the
+# file: it makes the first compressed block one of a kind that there
+# isn't.
+printf '%s\n' "$key" | "$real_gpg" --batch --pinentry-mode loopback --passphrase test-passphrase \
+    -q --rfc4880 --cipher-algo AES256 --compress-algo zip -c -o "$tmp/packed.gpg"
+mkdir -p "$tmp/zdmg"
+cp "$tmp/whole.gpg" "$tmp/zdmg/good.gpg"
+touch -t 200001010000 "$tmp/zdmg/good.gpg"
+flipped "$tmp/packed.gpg" 38 4 > "$tmp/zdmg/squashed.gpg"
+printf 'test-passphrase\n' > "$tmp/answers"
+out=$(keydir=$tmp/zdmg ttydev=$tmp/answers main -xc after 2>&1 <<< "$key")
+check "key file that can't be uncompressed, the newest: -xc: exit status" 1 "$?"
+check_contains "key file that can't be uncompressed, the newest: -xc: gpg's reason" "zlib inflate problem" "$out"
+check "key file that can't be uncompressed, the newest: -xc: what it is, and what to do about it" \
+    "$prog: squashed's key, your newest, is damaged, so the passphrase can't be checked with it; to add keys, move $tmp/zdmg/squashed.gpg away" \
+    "$(printf '%s\n' "$out" | tail -n 1)"
+check "key file that can't be uncompressed, the newest: -xc: no key saved" no \
+    "$(test -e "$tmp/zdmg/after.gpg" && echo yes || echo no)"
+out=$(noagent='' keydir=$tmp/zdmg ttydev=$tmp/answers main -n -x squashed 2>&1)
+check "key file that can't be uncompressed: -n -x: the key couldn't be decrypted, and no code" \
+    "1 $prog: couldn't decrypt squashed's key no" \
+    "$? $(printf '%s\n' "$out" | tail -n 1) $(printf '%s\n' "$out" | grep -q '^[0-9]\{6\}$' && echo yes || echo no)"
+# GnuPG 2.4.9 puts that in its account as well, and every gpg says the
+# same of the other way of compressing (bzip2) in words of its own.
+# This stand-in fails as gpg does, having said what is in $tmp/gpg-said
+# in its account and what is in $tmp/gpg-says besides.  Each of those
+# is taken for the file's fault by itself, as the account of a failed
+# integrity check is.  Not so the words of an account inside another of
+# its lines, which can end with a name that whoever made the file chose.
+mkdir -p "$tmp/failbin"
+cat > "$tmp/failbin/gpg" <<EOF
+#!/bin/sh
+case " \$* " in
+    *" -d "*)
+        cat > /dev/null
+        cat "$tmp/gpg-said" >&6
+        cat "$tmp/gpg-says" >&2
+        exit 2
+        ;;
+esac
+exec "$real_gpg" "\$@"
+EOF
+chmod +x "$tmp/failbin/gpg"
+for what in "gpg's words for data that can't be uncompressed" "its words for the other compression" \
+    "its account of data that can't be uncompressed" "its account for the other compression" \
+    "its account of a failed integrity check" "BADMDC inside another line of its account" \
+    "ERROR zlib.inflate inside another line of its account" \
+    "ERROR bzip2.inflate inside another line of its account"; do
+    : > "$tmp/gpg-said"
+    echo "gpg: something of its own went wrong" > "$tmp/gpg-says"
+    set -- "$prog: good's key, your newest, is damaged, so the passphrase can't be checked with it; to add keys, move $tmp/dmg/good.gpg away"
+    case $what in
+        "gpg's words"*) echo "gpg: Fatal: zlib inflate problem: invalid block type" > "$tmp/gpg-says" ;;
+        "its words"*) echo "gpg: Fatal: bz2lib inflate problem: rc=-4" > "$tmp/gpg-says" ;;
+        "its account of data"*) echo "[GNUPG:] ERROR zlib.inflate 33554521" > "$tmp/gpg-said" ;;
+        "its account for"*) echo "[GNUPG:] ERROR bzip2.inflate 33554521" > "$tmp/gpg-said" ;;
+        "its account of a failed"*) echo "[GNUPG:] BADMDC" > "$tmp/gpg-said" ;;
+        *)
+            case $what in
+                BADMDC*) echo "[GNUPG:] PLAINTEXT 62 0 [GNUPG:] BADMDC" ;;
+                *zlib*) echo "[GNUPG:] PLAINTEXT 62 0 [GNUPG:] ERROR zlib.inflate 33554521" ;;
+                *) echo "[GNUPG:] PLAINTEXT 62 0 [GNUPG:] ERROR bzip2.inflate 33554521" ;;
+            esac > "$tmp/gpg-said"
+            set -- "$prog: couldn't decrypt good's key, your newest, to check the passphrase"
+            ;;
+    esac
+    out=$(keydir=$tmp/dmg ttydev=$tmp/answers gpgcmd=$tmp/failbin/gpg main -xc after 2>&1 <<< "$key")
+    check "-xc when gpg fails with $what: exit status, and whether the file is called damaged" "1 $1" \
+        "$? $(printf '%s\n' "$out" | tail -n 1)"
+done
 rm -f "$tmp/config/ttp/changed.gpg"
 # The same with a key saved as ttp saves them, which is "current".
 printf '%s\n' "$key" | "$real_gpg" --batch --pinentry-mode loopback --passphrase test-passphrase \
     -q --rfc4880 --cipher-algo AES256 --s2k-cipher-algo AES256 --s2k-digest-algo SHA512 --s2k-mode 3 \
     --s2k-count 65011712 --compress-algo none -c -o "$tmp/strong.gpg"
 size=$(wc -c < "$tmp/strong.gpg" | tr -d ' ')
-at=$((size - 30))
-IFS= read -r -d '' -n 1 char < <(dd if="$tmp/strong.gpg" bs=1 skip="$at" count=1 2> /dev/null)
-string_bytes "$char"
-byte=${bytes[0]:-0}
-{
-    dd if="$tmp/strong.gpg" bs=1 count="$at" 2> /dev/null
-    # shellcheck disable=SC2059
-    printf "\\$(printf '%03o' $((byte ^ 1)))"
-    dd if="$tmp/strong.gpg" bs=1 skip=$((at + 1)) 2> /dev/null
-} > "$tmp/config/ttp/changed.gpg"
+flipped "$tmp/strong.gpg" $((size - 30)) 1 > "$tmp/config/ttp/changed.gpg"
 check_kind "changed key file saved with ttp's settings: kind" current "$tmp/config/ttp/changed.gpg"
 run -x changed
 check "changed key file saved with ttp's settings: -x: exit status" 1 "$rc"

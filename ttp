@@ -1276,8 +1276,9 @@ ask_new_pass() {
                         "$prog" "$f" "$prog" >&2
                     ;;
                 3)
-                    # gpg has said that the file was "manipulated".
-                    printf "%s: %s's key, your newest, fails its integrity check, so the passphrase can't be checked with it; to add keys, move %s away\n" \
+                    # gpg has said how: that the file was "manipulated",
+                    # or of a "problem" in uncompressing it.
+                    printf "%s: %s's key, your newest, is damaged, so the passphrase can't be checked with it; to add keys, move %s away\n" \
                         "$prog" "$f" "$(printable "$newest")" >&2
                     exit 1
                     ;;
@@ -1367,7 +1368,8 @@ pass_note() {
 # passphrase $2, using the gpg options in decrypt_opts.  (Its caller
 # sets both.)  Returns 1 if the passphrase is wrong,
 # and 2, after showing what gpg said, if gpg fails for any other reason:
-# or 3, if that reason is the file's integrity check.
+# or 3, if that reason is the file itself, which fails its integrity
+# check or can't be uncompressed.
 # printf is a builtin, so the passphrase never appears in a command
 # line.  gpg runs in the C locale so that its messages can be told apart.
 #
@@ -1497,11 +1499,20 @@ decrypt_once() {
                 "$prog" "$prog" >&2
             ;;
     esac
-    # gpg's account tells one failure from the rest: the file failed its
-    # integrity check, as a damaged or changed one does.  Then the file
-    # is at fault, and not gpg.
+    # Two failures are the file's own, and not gpg's, and a damaged or
+    # changed file comes to one or the other unless gpg stops at
+    # something else first.  The file failed its integrity check, which
+    # gpg's account names; or what gpg decrypted can't be uncompressed,
+    # which GnuPG 2.4.9 puts in its account too, and every version
+    # says in these words ("bz2lib" for bzip2).  A mistyped passphrase
+    # is turned away before either, all but once in 65,536 times.
     case "$said" in
         *"${nl}[GNUPG:] BADMDC$nl"*) return 3 ;;
+        *"${nl}[GNUPG:] ERROR zlib.inflate "*) return 3 ;;
+        *"${nl}[GNUPG:] ERROR bzip2.inflate "*) return 3 ;;
+    esac
+    case "$err" in
+        *": zlib inflate problem: "*|*": bz2lib inflate problem: "*) return 3 ;;
     esac
     return 2
 }
