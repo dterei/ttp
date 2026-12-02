@@ -1450,7 +1450,14 @@ decrypt_once() {
         *"encrypted session key failed"*) return 1 ;;
     esac
     test -z "$err" || printf '%s\n' "$err" >&2
+    # The first is what gpg says where gpg-agent doesn't let it ask for
+    # the passphrase itself: no agent before GnuPG 2.1.12 does unless it
+    # is set to.
     case "$err" in
+        *"setting pinentry mode 'loopback' failed"*)
+            printf "%s: gpg-agent isn't set to let gpg ask for the passphrase itself (allow-loopback-pinentry in gpg-agent.conf, which GnuPG before 2.1.12 needs for it); with -n first, %s asks for it itself\n" \
+                "$prog" "$prog" >&2
+            ;;
         *"problem with the agent"*)
             printf "%s: gpg asks for the passphrase through gpg-agent; with -n first, %s asks for it itself\n" \
                 "$prog" "$prog" >&2

@@ -82,12 +82,17 @@ tmp=$(mktemp -d "${TMPDIR:-/tmp}/ttp-test.XXXXXX") || exit 1
 # A GnuPG home for the one test that needs gpg-agent, made when it runs:
 # an agent's socket needs a short path, which $tmp may not be.
 agenthome=
+# And one for an agent that doesn't let gpg ask for the passphrase.
+loophome=
 cleanup() {
+    local home
     GNUPGHOME=$tmp/gnupg gpgconf --kill gpg-agent > /dev/null 2>&1
-    if test -n "$agenthome"; then
-        GNUPGHOME=$agenthome gpgconf --kill gpg-agent > /dev/null 2>&1
-        rm -rf "$agenthome"
-    fi
+    for home in "$agenthome" "$loophome"; do
+        if test -n "$home"; then
+            GNUPGHOME=$home gpgconf --kill gpg-agent > /dev/null 2>&1
+            rm -rf "$home"
+        fi
+    done
     rm -rf "$tmp"
 }
 trap cleanup EXIT
@@ -3753,6 +3758,15 @@ check "without -n, no gpg-agent: what gpg said, what to do, and no wrong passphr
 says "problem with the agent: Too much data for IPC layer" "decryption failed: Bad session key"
 check_contains "without -n, a passphrase too long for gpg-agent: what to do" \
     "$prog: gpg asks for the passphrase through gpg-agent; with -n first, $prog asks for it itself" "$out"
+# An agent that doesn't let gpg ask for the passphrase itself, as none
+# before GnuPG 2.1.12 does unless it is set to.  These are the words of
+# gpg 2.1.11 for it; ttp names the setting.  (Further down, a real
+# agent is set so.)
+says "setting pinentry mode 'loopback' failed: Not supported" "problem with the agent: Not supported" \
+    "decryption failed: No secret key"
+check "without -n, an agent that doesn't let gpg ask: what gpg said, the setting, and what else can be done" \
+    "1 gpg: setting pinentry mode 'loopback' failed: Not supported|gpg: problem with the agent: Not supported|gpg: decryption failed: No secret key|$prog: gpg-agent isn't set to let gpg ask for the passphrase itself (allow-loopback-pinentry in gpg-agent.conf, which GnuPG before 2.1.12 needs for it); with -n first, $prog asks for it itself|$prog: couldn't decrypt demo's key|" \
+    "$rc $(printf '%s\n' "$out" | tr '\n' '|')"
 # A key file that was changed gives no code.
 cp "$tmp/changed.backup" "$tmp/config/ttp/askchanged.gpg"
 asks test-passphrase -x askchanged
@@ -4254,6 +4268,32 @@ if command -v python3 > /dev/null; then
     fi
     if test -n "$agenthome"; then
         GNUPGHOME=$agenthome gpgconf --kill gpg-agent > /dev/null 2>&1
+    fi
+
+    # An agent that doesn't let gpg ask for the passphrase itself.  One
+    # from GnuPG 2.1.12 on is set not to; an older one doesn't know that
+    # setting, and is so as it comes.  gpg then can't ask, and ttp
+    # names the setting that it takes, and -n, which takes none.
+    loophome=$(mktemp -d /tmp/ttp-agent.XXXXXX) || loophome=
+    if test -n "$loophome"; then
+        echo no-allow-loopback-pinentry > "$loophome/gpg-agent.conf"
+        GNUPGHOME=$loophome gpg-connect-agent /bye > /dev/null 2>&1 || : > "$loophome/gpg-agent.conf"
+    fi
+    if test -n "$loophome" && GNUPGHOME=$loophome gpg-connect-agent /bye > /dev/null 2>&1; then
+        on_terminal -- env GNUPGHOME="$loophome" "$BASH" "$ttp" -x demo
+        check_contains "on a terminal, an agent that doesn't let gpg ask: ttp names the setting, and -n" \
+            "ttp: gpg-agent isn't set to let gpg ask for the passphrase itself (allow-loopback-pinentry in gpg-agent.conf, which GnuPG before 2.1.12 needs for it); with -n first, ttp asks for it itself" "$out"
+        check_contains "on a terminal, an agent that doesn't let gpg ask: exit status" "[exit 1]" "$out"
+        on_terminal -s 'Passphrase: ' test-passphrase -- env GNUPGHOME="$loophome" "$BASH" "$ttp" -n -x demo
+        check "on a terminal, an agent that doesn't let gpg ask: -n gives the code all the same" "1 yes" \
+            "$(printf '%s\n' "$out" | grep -c -E '^[0-9]{6}$') $(case "$out" in *'[exit 0]'*) echo yes ;; *) echo no ;; esac)"
+    else
+        echo "  (no gpg-agent can be started here; skipping the test of one that doesn't let gpg ask)"
+    fi
+    if test -n "$loophome"; then
+        GNUPGHOME=$loophome gpgconf --kill gpg-agent > /dev/null 2>&1
+        rm -rf "$loophome"
+        loophome=
     fi
 
     # Control-C at ttp's own prompt ends ttp, and what is typed next
