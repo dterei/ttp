@@ -840,6 +840,18 @@ check "pass_note: is said on stderr" "" "$(pass_note $'a\tb' 2> /dev/null)"
 # nothing can be written to stderr.
 check "pass_note: succeeds, with stderr closed too" "0 0" \
     "$(pass_note $'a\tb' 2> /dev/null; echo $?) $( (pass_note $'a\tb' 2>&-; echo $?) 2> /dev/null)"
+# Nor is it one where stderr is a pipe that nothing reads any more,
+# though writing to such a pipe ends the shell that writes.  (The FIFO
+# is opened for reading as well, so that it can be opened for writing;
+# after that nothing reads it.  If the tests were started with SIGPIPE
+# ignored, this says nothing: then no write ends a shell.)
+if mkfifo "$tmp/deaf" 2> /dev/null; then
+    # shellcheck disable=SC2094
+    check "pass_note: succeeds, with stderr a pipe that nothing reads" "0" \
+        "$(exec 8<> "$tmp/deaf" 9> "$tmp/deaf" 8<&-; pass_note $'a\tb' 2>&9; echo $?)"
+else
+    echo "  (can't make a FIFO; skipping the test of a note that nothing reads)"
+fi
 # gpg's own prompt takes a question mark alone for a request for help,
 # and asks again: it never hands one on.
 check "pass_note: a question mark alone" \
@@ -4512,6 +4524,20 @@ if command -v python3 > /dev/null; then
         sh "$BASH" "$ttp"
     check_contains "Control-C at ttp's prompt: ends ttp" "status 130" "$out"
     check "Control-C at ttp's prompt: the terminal echoes again" 0 "$(printf '%s\n' "$out" | grep -x '[01]')"
+
+    # ttp says on stderr that a passphrase needs -n, once the key is
+    # saved under it.  Where stderr is a pipe that nothing reads any
+    # more, that is lost; the key is saved all the same, and ttp doesn't
+    # fail.  (On a terminal, ttp asks there and not on stderr.)
+    if test -p "$tmp/deaf"; then
+        # shellcheck disable=SC2016
+        on_terminal -s 'New passphrase: ' '?' -s 'Repeat passphrase: ' '?' -- env XDG_CONFIG_HOME="$tmp/deafdir" \
+            "$BASH" -c 'exec 8<> "$2" 9> "$2" 8<&-; printf "%s\n" "$3" | "$BASH" "$1" -xc first 2>&9' \
+            sh "$ttp" "$tmp/deaf" "$key"
+        check "-xc on a terminal, a passphrase that needs -n, stderr a pipe that nothing reads: no failure, and the key is saved" \
+            "1 $key" \
+            "$(printf '%s\n' "$out" | grep -c -F '[exit 0]') $(gopens "$tmp/deafdir/ttp/first.gpg" '?')"
+    fi
 
     # A key typed at -C's prompt ends at an empty line, and the question
     # about it is asked, and answered, on the terminal.

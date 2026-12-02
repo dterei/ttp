@@ -1333,7 +1333,9 @@ pass_forms() {
 # (What that prompt makes of the bytes 0x80 to 0x9f depends on the gpg
 # and on the system, which can't be told from here: see pass_forms.)
 # The key is saved by now, so this never fails, even where nothing
-# can be written to stderr.
+# can be written to stderr; and it is written in a subshell that takes
+# no notice of SIGPIPE, which would end ttp where stderr is a pipe that
+# nothing reads any more.
 pass_note() {
     local why=
     case "$1" in
@@ -1348,8 +1350,11 @@ pass_note() {
             ;;
     esac
     test -n "$why" || return 0
-    printf "%s: this passphrase %s: for a code, or for -v, put -n first ('%s -n %s')\n" \
-        "$prog" "$why" "$prog" "${2:-service}" >&2
+    (
+        trap '' PIPE
+        printf "%s: this passphrase %s: for a code, or for -v, put -n first ('%s -n %s')\n" \
+            "$prog" "$why" "$prog" "${2:-service}" >&2
+    )
     return 0
 }
 
