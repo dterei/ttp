@@ -483,8 +483,15 @@ totp() {
     # A code pasted in its last seconds often arrives after it expires.
     i=$(( period - now % period ))
     if test -n "${warn_expiry-}" && ((i <= 5)); then
-        echo "$prog: this code expires in ${i}s" >&2
+        # In a subshell whose stdout is stderr from its start, as the
+        # note about -n is written, and for the same reason: with bash
+        # 3.2 on macOS, a warning that couldn't be written would be
+        # kept, and written after the code, where the code went.
+        ( echo "$prog: this code expires in ${i}s" ) >&2
     fi
+    # The code is printed by now: a warning that couldn't be written,
+    # as with stderr closed, is no failure.
+    return 0
 }
 
 # Print bytes $@ as base32, without padding.
@@ -1345,6 +1352,12 @@ pass_forms() {
 # the signal: bash can be built to report a job that this signal ended,
 # as it reports those that others end, and would write that of the
 # subshell on the same pipe, which would end ttp all the same.
+# The subshell's stdout is stderr from its start, and not only while
+# the printf runs.  With bash 3.2 on macOS, what a write couldn't
+# write is kept (by the C library there; bash 4 and later drop it),
+# and is written as the subshell ends, to what its stdout is by then:
+# with the redirection on the printf alone, that would be ttp's own
+# stdout.
 pass_note() {
     local why=
     case "$1" in
@@ -1362,8 +1375,8 @@ pass_note() {
     (
         trap '' PIPE
         printf "%s: this passphrase %s: for a code, or for -v, put -n first ('%s -n %s')\n" \
-            "$prog" "$why" "$prog" "${2:-service}" >&2
-    )
+            "$prog" "$why" "$prog" "${2:-service}"
+    ) >&2
     return 0
 }
 
@@ -2059,6 +2072,20 @@ main() {
     local mode target shown code key secret f old name pass typing='' macos='' ws=$' \t' cr=$'\r'
     local -a bytes
 
+    # A closed stderr is opened on /dev/null, so that ttp runs as it
+    # does with what it says discarded.  Where stderr stays closed,
+    # bash 3.2 opens pipes that it reads from under its number, time
+    # and again, and what ttp says then is written to one, which
+    # fails.  With that bash on macOS, what couldn't be written is
+    # kept (see pass_note), and written with what ttp reads from
+    # itself: the keys of an import would have what ttp said about
+    # them among them, and none be saved.  (bash 4 and later have the
+    # script open there, for reading: what ttp says can't be written,
+    # and bash drops it.)  It is a subshell that tries stderr: what
+    # bash has to say of a closed one would be kept in the same way,
+    # and so ends with the subshell.
+    ( true >&2 ) || exec 2> /dev/null
+
     # Never write a core dump, which could hold a key.
     ulimit -c 0 2> /dev/null
     trap on_exit EXIT
@@ -2286,6 +2313,9 @@ main() {
                 printf "%s: these keys use older encryption; upgrade them all with '%s -R', or each with '%s -r service': %s\n" \
                     "$prog" "$prog" "$prog" "$old" >&2
             fi
+            # The names are listed by now: a report that couldn't be
+            # written, as with stderr closed, is no failure.
+            true
             ;;
         *)
             usage
