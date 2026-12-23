@@ -115,12 +115,13 @@ tty_state=
 # Every byte from 1 to 255, in order, once string_bytes has run.
 byte_chars=
 gpgoptions=(--pinentry-mode loopback -q)
-# For a code and for -v, gpg asks for the passphrase itself.  It asks
-# through gpg-agent, which can remember a passphrase for a while and
-# give it to the next gpg that wants it.  With -n this is set, and ttp
-# asks instead and hands gpg the passphrase: gpg-agent is then never
-# used.  (The other modes always work that way, -r by setting this:
-# they have to check the passphrase, or use it more than once.)
+# For a code, gpg asks for the passphrase itself.  It asks through
+# gpg-agent, which can remember a passphrase for a while and give it to
+# the next gpg that wants it.  With -n this is set, and ttp asks instead
+# and hands gpg the passphrase: gpg-agent is then never used.  (The
+# other modes always work that way, -v and -r by setting this: -v shows
+# the key itself, and the rest have to check the passphrase, or use it
+# more than once.)
 noagent=
 # Encrypt keys with AES-256, and derive the key from the passphrase with
 # SHA-512 iterated as many times as gpg allows, so a stolen key file is
@@ -132,7 +133,7 @@ gpgencrypt=(--cipher-algo AES256 --s2k-cipher-algo AES256
 usage() {
     echo "usage: $prog [-n] [-x] service     # get token for service" >&2
     echo "       $prog -[x]c service         # record seed for new service" >&2
-    echo "       $prog [-n] -[x]v service    # view qrcode for service" >&2
+    echo "       $prog -[x]v service         # view qrcode for service" >&2
     echo "       $prog -[x]r service         # re-encrypt service's key with current settings" >&2
     echo "       $prog -[x]R                 # re-encrypt all keys with one new passphrase" >&2
     echo "       $prog -[x]C                 # import all keys from a Google Authenticator export" >&2
@@ -1341,8 +1342,8 @@ pass_forms() {
 # takes a tab for a space, drops other control characters, takes 255
 # bytes at most (501 with gpg 2.1), and takes a question mark alone for
 # a request for help.  Such a key opens only where ttp reads the
-# passphrase itself, which for a code and for -v is with -n.  $2 is the
-# key's name as it is shown, where -c or -r saved the one key.
+# passphrase itself, which for a code is with -n.  $2 is the key's
+# name as it is shown, where -c or -r saved the one key.
 # (What that prompt makes of the bytes 0x80 to 0x9f depends on the gpg
 # and on the system, which can't be told from here: see pass_forms.)
 # The key is saved by now, so this never fails, even where nothing
@@ -1374,7 +1375,7 @@ pass_note() {
     test -n "$why" || return 0
     (
         trap '' PIPE
-        printf "%s: this passphrase %s: for a code, or for -v, put -n first ('%s -n %s')\n" \
+        printf "%s: this passphrase %s: for a code, put -n first ('%s -n %s')\n" \
             "$prog" "$why" "$prog" "${2:-service}"
     ) >&2
     return 0
@@ -2263,6 +2264,9 @@ main() {
             ;;
         -v|-xv)
             need_key "$target"
+            # -v shows the key itself, so ttp asks as it does with -n:
+            # gpg wouldn't ask where gpg-agent remembers the passphrase.
+            noagent=1
             open_key "$target"
             printf '%s\n' "$secret" | totp 0 > /dev/null || exit 1
             case "$secret" in

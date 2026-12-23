@@ -67,7 +67,7 @@ your passphrase, and not at all with `ttp -n` (see below). With GnuPG
 
 * `ttp [-n] [-x]` _service_ - get token for _service_
 * `ttp -[x]c` _service_ - record seed for new _service_
-* `ttp [-n] -[x]v` _service_ - view qrcode for _service_
+* `ttp -[x]v` _service_ - view qrcode for _service_
 * `ttp -[x]r` _service_ - re-encrypt _service_'s key with current settings
 * `ttp -[x]R` - re-encrypt all keys with current settings and one new passphrase
 * `ttp -[x]C` - import all keys from a Google Authenticator export
@@ -83,17 +83,16 @@ are typed or pasted in, and QR codes are drawn in the terminal. On
 macOS, `ttp` copies codes with `pbcopy` and otherwise works as with
 `x`, whatever X11 programs are installed.
 
-For a code, and for `-v`, gpg asks for your passphrase, on the
+For a code, gpg asks for your passphrase, on the
 terminal. It asks through gpg-agent, which can remember a passphrase and
 answer with it the next time: for ten minutes after it was last used,
 and two hours at most, unless you have set it otherwise. Whether it
 remembers this one depends on the versions of GnuPG and its libraries
 on your system. Where it does (GnuPG 2.5.24 on macOS, for one), a second
-`ttp github` soon after the first doesn't ask, and neither does
-`ttp -v github`, which shows the key itself.
+`ttp github` soon after the first doesn't ask.
 
-With `-n` first (`ttp -n github`, `ttp -n -x github`, `ttp -n -v
-github`), `ttp` asks for the passphrase itself and hands it straight to
+With `-n` first (`ttp -n github`, `ttp -n -x github`), `ttp`
+asks for the passphrase itself and hands it straight to
 gpg. gpg-agent is then not used at all, so nothing can remember the
 passphrase, and it is asked for every time; and it works where
 gpg-agent can't be started. `ttp` also reads a passphrase a little
@@ -103,11 +102,11 @@ for help, and takes no passphrase longer than 255 bytes (501 with
 GnuPG 2.1); with GnuPG 2.2 and older it also drops, in some locales,
 those of macOS among them, parts of many characters that aren't ASCII.
 If your passphrase is one that gpg's prompt wouldn't take as you type
-it, a key that `ttp` saved may open only with `-n`; `ttp` says so when
-it saves a key under a passphrase with a tab or a control character in
-it, one longer than 255 bytes, or a question mark alone. The other
-modes (`-r`, `-R`, `-c` and `-C`) always ask as `-n` does, as they
-check the passphrase or use it more than once.
+it, a key that `ttp` saved may give a code only with `-n`; `ttp` says
+so when it saves a key under a passphrase with a tab or a control
+character in it, one longer than 255 bytes, or a question mark alone.
+The other modes always ask as `-n` does: `-v` shows the key itself, and
+`-r`, `-R`, `-c` and `-C` check the passphrase or use it more than once.
 `ttp`'s own prompt is on the terminal wherever its output and messages
 are sent, so it still shows with `ttp -n -x github 2> /dev/null`.
 
