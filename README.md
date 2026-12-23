@@ -164,7 +164,7 @@ control characters, or start with `-` or `.`. (`ttp` 1.2 could save a
 key under a name with a control character in it, from a QR code or a
 file with Windows line endings. Such a key still works, and Tab
 completion types its name, but it is easier renamed:
-`cd ~/.config/ttp && mv $'github\r.gpg' github.gpg`.)
+`cd "${XDG_CONFIG_HOME:-$HOME/.config}/ttp" && mv $'github\r.gpg' github.gpg`.)
 
 Wherever `ttp` shows a name or an account's label on the terminal, a
 character that would act on the terminal is shown as `?`, and so are
