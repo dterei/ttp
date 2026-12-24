@@ -115,10 +115,10 @@ source "$ttp"
 # The tests run in the C locale, but as on a terminal that takes UTF-8,
 # as most do, apart from the ones that try the other kind.
 utf8_terminal=1
-# For a code and for -v, gpg asks for the passphrase itself unless ttp
-# is given -n.  gpg asks on the terminal, where these tests can't
-# answer, so they run ttp as with -n, apart from the ones that are
-# about gpg asking and about -n itself.
+# For a code, gpg asks for the passphrase itself unless ttp is given
+# -n.  gpg asks on the terminal, where these tests can't answer, so
+# they run ttp as with -n, apart from the ones that are about gpg
+# asking and about -n itself.
 noagent=1
 
 echo "Testing sha1"
@@ -869,10 +869,10 @@ tabbed_note="has a tab or a control character in it, which gpg's own prompt woul
 long_note="is longer than gpg's own prompt takes (255 bytes, or 501 with GnuPG 2.1)"
 check "pass_note: nothing to say of a plain passphrase" "" "$(pass_note "correct horse" 2>&1)"
 check "pass_note: a tab, and no name given" \
-    "$prog: this passphrase $tabbed_note: for a code, or for -v, put -n first ('$prog -n service')" \
+    "$prog: this passphrase $tabbed_note: for a code, put -n first ('$prog -n service')" \
     "$(pass_note $'a\tb' 2>&1)"
 check "pass_note: the key's name, when there is one" \
-    "$prog: this passphrase $tabbed_note: for a code, or for -v, put -n first ('$prog -n my bank')" \
+    "$prog: this passphrase $tabbed_note: for a code, put -n first ('$prog -n my bank')" \
     "$(pass_note $'a\tb' "my bank" 2>&1)"
 check "pass_note: is said on stderr" "" "$(pass_note $'a\tb' 2> /dev/null)"
 # The key is saved by then: the note is no failure, nor is it one where
@@ -900,7 +900,7 @@ fi
 # gpg's own prompt takes a question mark alone for a request for help,
 # and asks again: it never hands one on.
 check "pass_note: a question mark alone" \
-    "$prog: this passphrase is a question mark alone, which gpg's own prompt takes for a request for help: for a code, or for -v, put -n first ('$prog -n service')" \
+    "$prog: this passphrase is a question mark alone, which gpg's own prompt takes for a request for help: for a code, put -n first ('$prog -n service')" \
     "$(pass_note '?' 2>&1)"
 check "pass_note: nothing to say of two question marks, of one among other characters, or of another character alone" "" \
     "$(pass_note '??' 2>&1; pass_note 'a?' 2>&1; pass_note '?b' 2>&1; pass_note 'x' 2>&1)"
@@ -916,10 +916,10 @@ done
 long=$(printf '%0255d' 0)
 check "pass_note: nothing to say of 255 bytes" "" "$(pass_note "$long" 2>&1)"
 check "pass_note: 256 bytes" \
-    "$prog: this passphrase $long_note: for a code, or for -v, put -n first ('$prog -n service')" \
+    "$prog: this passphrase $long_note: for a code, put -n first ('$prog -n service')" \
     "$(pass_note "0$long" 2>&1)"
 check "pass_note: 256 bytes with a tab among them: one thing is said" \
-    "$prog: this passphrase $tabbed_note: for a code, or for -v, put -n first ('$prog -n service')" \
+    "$prog: this passphrase $tabbed_note: for a code, put -n first ('$prog -n service')" \
     "$(pass_note $'\t'"$long" 2>&1)"
 
 ########################################################################
@@ -2632,8 +2632,8 @@ check "a key saved under a passphrase with a byte old gpg dropped: nothing is sa
 
 # A key that ttp saves under a passphrase with a tab or a control
 # character in it, or one too long for gpg's own prompt, opens only
-# where ttp reads the passphrase, which for a code and for -v is with
-# -n.  ttp says so once it has saved a key under one, and only then.
+# where ttp reads the passphrase, which for a code is with -n.  ttp
+# says so once it has saved a key under one, and only then.
 mkdir -p "$tmp/noted" "$tmp/noencbin"
 # A gpg that fails when it is asked to encrypt.
 cat > "$tmp/noencbin/gpg" <<EOF
@@ -2658,7 +2658,7 @@ noted() {
 said_after() {
     local nl=$'\n'
     case "$out" in
-        *"$1$nl$prog: this passphrase $tabbed_note: for a code, or for -v, put -n first ('$prog -n $2')") echo yes ;;
+        *"$1$nl$prog: this passphrase $tabbed_note: for a code, put -n first ('$prog -n $2')") echo yes ;;
         *) echo "no: $out" ;;
     esac
 }
@@ -2715,7 +2715,7 @@ check "-xR to such a passphrase, no key saved: nothing is said of the passphrase
 # The length is counted in bytes, and 255 of them are not too many.
 noted 'c\0001d\n'"0$long"'\n'"0$long"'\n' -xR
 check_contains "-xR to a passphrase of 256 bytes: says that gpg's own prompt takes fewer" \
-    "$prog: this passphrase $long_note: for a code, or for -v, put -n first ('$prog -n service')" "$out"
+    "$prog: this passphrase $long_note: for a code, put -n first ('$prog -n service')" "$out"
 noted "0$long"'\n'"$long"'\n'"$long"'\n' -xR
 check "-xR to a passphrase of 255 bytes: nothing is said of it" "0 0" \
     "$rc $(printf '%s\n' "$out" | grep -c 'this passphrase')"
@@ -2725,7 +2725,7 @@ cp "$tmp/whole.gpg" "$tmp/noted/other.gpg"
 touch -t 200001010000 "$tmp/noted/other.gpg"
 noted "$long"'\ng\th\ng\th\n' -xR
 check "-xR to a passphrase with a tab, one key of two saved: says so, and then which key was left" \
-    "1 Re-encrypted 1 of 2 keys."$'\n'"$prog: this passphrase $tabbed_note: for a code, or for -v, put -n first ('$prog -n service')"$'\n'"$prog: these keys were left as they were: other" \
+    "1 Re-encrypted 1 of 2 keys."$'\n'"$prog: this passphrase $tabbed_note: for a code, put -n first ('$prog -n service')"$'\n'"$prog: these keys were left as they were: other" \
     "$rc $(printf '%s\n' "$out" | tail -n 3)"
 # And here one of two is imported: this gpg fails to save the key that
 # is to be called bad.
@@ -2741,7 +2741,7 @@ chmod +x "$tmp/halfencbin/gpg"
 notedgpg=$tmp/halfencbin/gpg noted '\n\ng\th\n' -xC \
     <<< "otpauth://totp/Good:me?secret=$key&issuer=Good"$'\n'"otpauth://totp/Bad:me?secret=$key&issuer=Bad"
 check "-xC under that passphrase, one key of two imported: says so, and then which key wasn't" \
-    "1 Imported good."$'\n'"$prog: this passphrase $tabbed_note: for a code, or for -v, put -n first ('$prog -n service')"$'\n'"$prog: couldn't import: bad" \
+    "1 Imported good."$'\n'"$prog: this passphrase $tabbed_note: for a code, put -n first ('$prog -n service')"$'\n'"$prog: couldn't import: bad" \
     "$rc $(printf '%s\n' "$out" | tail -n 3)"
 
 # A mistake with the passphrase gets two more tries.
@@ -2975,11 +2975,10 @@ case "$shown" in
 esac
 
 # With no terminal to ask on, ttp says so, and does nothing: wherever it
-# is ttp that asks, which for a code and for -v is with -n.  (Without
-# -n it is gpg that wants the terminal there, and says so: see the
-# tests of ttp on a terminal.)  These runs don't have the tests' own
-# setting.
-for mode in "-n -x" "-n -xv" -xr -xR -xC -xc; do
+# is ttp that asks, which for a code is with -n.  (Without -n it is gpg
+# that wants the terminal there, and says so: see the tests of ttp on a
+# terminal.)  These runs don't have the tests' own setting.
+for mode in "-n -x" -xv -xr -xR -xC -xc; do
     # shellcheck disable=SC2086
     case $mode in
         -xR|-xC) set -- $mode ;;
@@ -2995,7 +2994,7 @@ check "-xc without a terminal: no file" no "$(test -e "$tmp/rkeys/k9.gpg" && ech
 # is none.  Should the terminal go away after that, each mode still
 # stops when it comes to ask: it doesn't go on with an empty passphrase,
 # or report work it didn't do.
-for mode in "-n -x" -xr -xR -xC -xc; do
+for mode in "-n -x" -xv -xr -xR -xC -xc; do
     # shellcheck disable=SC2086
     case $mode in
         -xR|-xC) set -- $mode ;;
@@ -3971,11 +3970,11 @@ fi
 
 # With -n, ttp gives gpg the passphrase itself, so that gpg has no need
 # of gpg-agent, which can keep a passphrase and answer with it later.
-# The modes that save keys always work that way, with -n or without.
+# -v and the modes that save keys always work that way, -n or not.
 # These runs use a GnuPG home of their own, to see that none of them
-# starts an agent for it: a code and -v with -n, and the others without
-# it.  None has the tests' own setting, so these are the modes as they
-# are when ttp is run, each answering ttp's own prompts.
+# starts an agent for it: a code with -n, and the others without it.
+# None has the tests' own setting, so these are the modes as they are
+# when ttp is run, each answering ttp's own prompts.
 mkdir -p "$tmp/ownhome/gnupg"
 chmod 700 "$tmp/ownhome/gnupg"
 # own_home ANSWERS ARGS...: run ttp there, typing ANSWERS (with \n
@@ -3990,8 +3989,8 @@ own_home 'pw\npw\n' -xc one <<< "$key"
 check "runs with a GnuPG home of their own: -xc without -n" 0 "$?"
 own_home 'pw\n' -n -x one
 check "runs with a GnuPG home of their own: a code with -n" 0 "$?"
-own_home 'pw\n' -n -xv one
-check "runs with a GnuPG home of their own: -xv with -n" 0 "$?"
+own_home 'pw\n' -xv one
+check "runs with a GnuPG home of their own: -xv without -n" 0 "$?"
 own_home 'pw\n' -xr one
 check "runs with a GnuPG home of their own: -xr without -n" 0 "$?"
 own_home '\npw\n' -xC <<< "otpauth://totp/Two:me?secret=$key&issuer=Two"
@@ -4032,18 +4031,18 @@ case "$agent_socket" in
         ;;
 esac
 if test -n "$agent_socket" && test ${#agent_socket} -lt 100; then
-    check "no gpg-agent is started with -n, or by the modes that save keys" no \
+    check "no gpg-agent is started with -n, or by -v or the modes that save keys" no \
         "$(test -e "$agent_socket" && echo yes || echo no)"
 else
     echo "  (can't tell where gpg-agent's socket would be; skipping the check that none is started)"
 fi
 
-# Without -n, gpg asks for the passphrase itself for a code and for -v,
-# as it did for ttp 1.2: ttp hands it none, and asks nothing.  gpg asks
-# on the terminal, through gpg-agent, so a stand-in takes its place
-# here.  It notes how it was called and what locale it was given, and
-# then decrypts with what is in $tmp/typed, as if that had been typed
-# at its prompt.
+# Without -n, gpg asks for the passphrase itself for a code, as it did
+# for ttp 1.2: ttp hands it none, and asks nothing.  gpg asks on the
+# terminal, through gpg-agent, so a stand-in takes its place here.  It
+# notes how it was called and what locale it was given, and then
+# decrypts with what is in $tmp/typed, as if that had been typed at its
+# prompt.
 mkdir -p "$tmp/askbin"
 cat > "$tmp/askbin/gpg" <<EOF
 #!/bin/sh
@@ -4087,12 +4086,15 @@ printf 'test-passphrase\n' > "$tmp/answers"
 out=$(noagent='' keydir=$tmp/config/ttp ttydev=$tmp/answers gpgcmd=$tmp/askbin/gpg main -x demo 2>&1)
 check "without -n, with a terminal: ttp doesn't ask" "0 no" \
     "$? $(printf '%s\n' "$out" | grep -q -i 'passphrase' && echo yes || echo no)"
+# -v shows the key itself, so gpg is never left to ask for it: with no
+# terminal for ttp to ask on, nothing is shown.
 asks test-passphrase -xv demo
-check_contains "-xv without -n: shows the key" "otpauth://totp/demo?secret=$key&issuer=demo" "$out"
-check "-xv without -n: gpg is handed no passphrase" \
-    "args: --pinentry-mode loopback -q --status-fd 6 -d $tmp/config/ttp/demo.gpg" "$(asked)"
-# With -n, before or after -x, ttp asks and hands gpg the passphrase.
-for flags in "-n -x" "-x -n" "-n -xv"; do
+check "-xv without -n, with no terminal: no key" \
+    "1 $prog: there is no terminal to ask for the passphrase on" "$rc $out"
+check "-xv without -n, with no terminal: gpg isn't asked to decrypt" "" "$(asked)"
+# With -n, before or after -x, ttp asks and hands gpg the passphrase;
+# and for -v with -n or without.
+for flags in "-n -x" "-x -n" -v -xv "-n -xv"; do
     printf 'test-passphrase\n' > "$tmp/answers"
     rm -f "$tmp/asklog"
     # shellcheck disable=SC2086
